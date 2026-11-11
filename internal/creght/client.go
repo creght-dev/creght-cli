@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -292,14 +293,23 @@ type CreateProjectRequest struct {
 	TplID  int64  `json:"tpl_id,omitempty"`
 }
 
+// GetProjectList returns every project the account can access. The endpoint pages
+// (20 per page when no limit is given), so it walks the pages until total is reached.
 func (c *Client) GetProjectList(ctx context.Context) (ProjectListResponse, error) {
-	var ret ProjectListResponse
-	err := c.do(ctx, http.MethodGet, "/api/u/project_list", nil, nil, &ret)
-	if err != nil {
-		return ProjectListResponse{}, err
+	const pageSize = 100
+	var all ProjectListResponse
+	for {
+		var page ProjectListResponse
+		q := url.Values{"limit": {strconv.Itoa(pageSize)}, "offset": {strconv.Itoa(len(all.List))}}
+		if err := c.do(ctx, http.MethodGet, "/api/u/project_list", q, nil, &page); err != nil {
+			return ProjectListResponse{}, err
+		}
+		all.Total = page.Total
+		all.List = append(all.List, page.List...)
+		if len(page.List) < pageSize || len(all.List) >= page.Total {
+			return all, nil
+		}
 	}
-
-	return ret, nil
 }
 
 func (c *Client) CreateProject(ctx context.Context, project CreateProjectRequest) (string, error) {
