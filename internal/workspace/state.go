@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/creght-dev/creght-cli/internal/creght"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -84,23 +83,23 @@ func baseObjectPath(root string, hash string) string {
 // whose Body does not match their Hash (e.g. hash-only entries carried over
 // from a previous state) are skipped; their blob is either already stored or
 // simply unavailable.
-func writeBaseObjects(root string, files map[string]SnapshotEntry) error {
+func (store Storage) writeBaseObjects(root string, files map[string]SnapshotEntry) error {
 	for _, file := range files {
 		if file.Hash == "" {
 			continue
 		}
 		path := baseObjectPath(root, file.Hash)
-		if _, err := os.Stat(path); err == nil {
+		if _, err := store.Stat(path); err == nil {
 			continue
 		}
 		hash, err := QetagHash([]byte(file.Body))
 		if err != nil || hash != file.Hash {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		if err := store.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return fmt.Errorf("create base dir: %w", err)
 		}
-		if err := os.WriteFile(path, []byte(file.Body), 0o644); err != nil {
+		if err := store.WriteFile(path, []byte(file.Body), 0o644); err != nil {
 			return fmt.Errorf("write base object %s: %w", file.Hash, err)
 		}
 	}
@@ -110,11 +109,11 @@ func writeBaseObjects(root string, files map[string]SnapshotEntry) error {
 // readBaseObject returns the stored base content for a hash, if present.
 // Workspaces pulled by older CLI versions have no base objects; callers fall
 // back to hash-only conflict detection.
-func ReadBaseObject(root string, hash string) (string, bool) {
-	if hash == "" {
+func (store Storage) ReadBaseObject(root string, hash string) (string, bool) {
+	if hash == "" || (store.FS != nil && (hash == "." || hash == ".." || strings.ContainsAny(hash, "/\\"))) {
 		return "", false
 	}
-	body, err := os.ReadFile(baseObjectPath(root, hash))
+	body, err := store.ReadFile(baseObjectPath(root, hash))
 	if err != nil {
 		return "", false
 	}
@@ -122,12 +121,12 @@ func ReadBaseObject(root string, hash string) (string, bool) {
 }
 
 // gcBaseObjects removes base objects no longer referenced by the state.
-func gcBaseObjects(root string, files map[string]StateEntry) {
+func (store Storage) gcBaseObjects(root string, files map[string]StateEntry) {
 	referenced := map[string]struct{}{}
 	for _, entry := range files {
 		referenced[entry.Hash] = struct{}{}
 	}
-	entries, err := os.ReadDir(filepath.Join(root, StateDirName, BaseDirName))
+	entries, err := store.ReadDir(filepath.Join(root, StateDirName, BaseDirName))
 	if err != nil {
 		return
 	}
@@ -136,14 +135,14 @@ func gcBaseObjects(root string, files map[string]StateEntry) {
 			continue
 		}
 		if _, ok := referenced[entry.Name()]; !ok {
-			_ = os.Remove(baseObjectPath(root, entry.Name()))
+			_ = store.Remove(baseObjectPath(root, entry.Name()))
 		}
 	}
 }
 
-func LoadWorkspaceState(root string) (WorkspaceState, bool, error) {
-	body, err := os.ReadFile(StatePath(root))
-	if os.IsNotExist(err) {
+func (store Storage) LoadWorkspaceState(root string) (WorkspaceState, bool, error) {
+	body, err := store.ReadFile(StatePath(root))
+	if isNotExist(err) {
 		return WorkspaceState{}, false, nil
 	}
 	if err != nil {
@@ -162,14 +161,14 @@ func LoadWorkspaceState(root string) (WorkspaceState, bool, error) {
 // resolveSiteWorkspace resolves a command's workspace directory and site ref.
 // When searchParents is true (the caller did not explicitly pass --dir), it
 // walks upward so commands also work from a subdirectory of a pulled workspace.
-func ResolveSiteWorkspace(dir string, siteID string, searchParents bool, requireWorkspace bool) (string, string, error) {
-	root, state, hasState, err := FindWorkspaceState(dir, searchParents)
+func (store Storage) ResolveSiteWorkspace(dir string, siteID string, searchParents bool, requireWorkspace bool) (string, string, error) {
+	root, state, hasState, err := store.FindWorkspaceState(dir, searchParents)
 	if err != nil {
 		return "", "", err
 	}
 	if !hasState {
 		if requireWorkspace {
-			absDir, absErr := filepath.Abs(dir)
+			absDir, absErr := store.Abs(dir)
 			if absErr != nil {
 				return "", "", fmt.Errorf("resolve workspace dir: %w", absErr)
 			}
@@ -192,14 +191,14 @@ func ResolveSiteWorkspace(dir string, siteID string, searchParents bool, require
 	return root, requestedSiteID, nil
 }
 
-func FindWorkspaceState(start string, searchParents bool) (string, WorkspaceState, bool, error) {
-	root, err := filepath.Abs(start)
+func (store Storage) FindWorkspaceState(start string, searchParents bool) (string, WorkspaceState, bool, error) {
+	root, err := store.Abs(start)
 	if err != nil {
 		return "", WorkspaceState{}, false, fmt.Errorf("resolve workspace dir: %w", err)
 	}
 
 	for {
-		state, hasState, err := LoadWorkspaceState(root)
+		state, hasState, err := store.LoadWorkspaceState(root)
 		if err != nil {
 			return "", WorkspaceState{}, false, err
 		}
@@ -217,13 +216,13 @@ func FindWorkspaceState(start string, searchParents bool) (string, WorkspaceStat
 	}
 }
 
-func SaveWorkspaceState(root string, siteID string, apiHost string, files map[string]SnapshotEntry) error {
-	ignore, err := LoadCreghtIgnore(root)
+func (store Storage) SaveWorkspaceState(root string, siteID string, apiHost string, files map[string]SnapshotEntry) error {
+	ignore, err := store.LoadCreghtIgnore(root)
 	if err != nil {
 		return err
 	}
 	files = FilterIgnoredSnapshot(ignore, files)
-	previous, _, err := LoadWorkspaceState(root)
+	previous, _, err := store.LoadWorkspaceState(root)
 	if err != nil {
 		return err
 	}
@@ -237,28 +236,28 @@ func SaveWorkspaceState(root string, siteID string, apiHost string, files map[st
 		state.Files[path] = StateEntry{Hash: file.Hash, Readonly: file.Readonly}
 	}
 
-	if err := os.MkdirAll(filepath.Dir(StatePath(root)), 0o755); err != nil {
+	if err := store.MkdirAll(filepath.Dir(StatePath(root)), 0o755); err != nil {
 		return fmt.Errorf("create state dir: %w", err)
 	}
 	body, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
 	}
-	if err := os.WriteFile(StatePath(root), append(body, '\n'), 0o644); err != nil {
+	if err := store.WriteFile(StatePath(root), append(body, '\n'), 0o644); err != nil {
 		return fmt.Errorf("write state: %w", err)
 	}
-	if err := writeBaseObjects(root, files); err != nil {
+	if err := store.writeBaseObjects(root, files); err != nil {
 		return err
 	}
-	gcBaseObjects(root, state.Files)
+	store.gcBaseObjects(root, state.Files)
 	return nil
 }
 
 // dropStateFileEntry removes one file's base entry after its remote copy is
 // deleted, so the next plan does not see a base with no local file and offer
 // to delete a file that is already gone.
-func DropStateFileEntry(root string, remotePath string) error {
-	state, hasState, err := LoadWorkspaceState(root)
+func (store Storage) DropStateFileEntry(root string, remotePath string) error {
+	state, hasState, err := store.LoadWorkspaceState(root)
 	if err != nil || !hasState || state.Files == nil {
 		return err
 	}
@@ -271,24 +270,24 @@ func DropStateFileEntry(root string, remotePath string) error {
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
 	}
-	if err := os.WriteFile(StatePath(root), append(body, '\n'), 0o644); err != nil {
+	if err := store.WriteFile(StatePath(root), append(body, '\n'), 0o644); err != nil {
 		return fmt.Errorf("write state: %w", err)
 	}
-	gcBaseObjects(root, state.Files)
+	store.gcBaseObjects(root, state.Files)
 	return nil
 }
 
 // putStateFileEntry updates the base state for a single file (used by
 // single-file pull/push) without rewriting the whole snapshot.
-func PutStateFileEntry(root string, siteID string, apiHost string, entry SnapshotEntry) error {
-	state, hasState, err := LoadWorkspaceState(root)
+func (store Storage) PutStateFileEntry(root string, siteID string, apiHost string, entry SnapshotEntry) error {
+	state, hasState, err := store.LoadWorkspaceState(root)
 	if err != nil {
 		return err
 	}
 	if !hasState || state.Files == nil {
 		state.Files = map[string]StateEntry{}
 	}
-	ignore, err := LoadCreghtIgnore(root)
+	ignore, err := store.LoadCreghtIgnore(root)
 	if err != nil {
 		return err
 	}
@@ -300,17 +299,17 @@ func PutStateFileEntry(root string, siteID string, apiHost string, entry Snapsho
 	state.Files[entry.Path] = StateEntry{Hash: entry.Hash, Readonly: entry.Readonly}
 	state.UpdatedAt = time.Now().Format(time.RFC3339Nano)
 
-	if err := os.MkdirAll(filepath.Dir(StatePath(root)), 0o755); err != nil {
+	if err := store.MkdirAll(filepath.Dir(StatePath(root)), 0o755); err != nil {
 		return fmt.Errorf("create state dir: %w", err)
 	}
 	body, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
 	}
-	if err := os.WriteFile(StatePath(root), append(body, '\n'), 0o644); err != nil {
+	if err := store.WriteFile(StatePath(root), append(body, '\n'), 0o644); err != nil {
 		return fmt.Errorf("write state: %w", err)
 	}
-	return writeBaseObjects(root, map[string]SnapshotEntry{entry.Path: entry})
+	return store.writeBaseObjects(root, map[string]SnapshotEntry{entry.Path: entry})
 }
 
 func RemoteFileSnapshot(files []creght.File) map[string]SnapshotEntry {
@@ -334,10 +333,10 @@ func RemoteFileSnapshot(files []creght.File) map[string]SnapshotEntry {
 	return out
 }
 
-func LocalFileSnapshot(root string) (map[string]SnapshotEntry, error) {
+func (store Storage) LocalFileSnapshot(root string) (map[string]SnapshotEntry, error) {
 	out := map[string]SnapshotEntry{}
-	err := WalkWorkspaceFiles(root, func(path string) error {
-		body, err := os.ReadFile(path)
+	err := store.WalkWorkspaceFiles(root, func(path string) error {
+		body, err := store.ReadFile(path)
 		if err != nil {
 			return err
 		}

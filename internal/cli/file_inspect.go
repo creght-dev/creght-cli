@@ -2,10 +2,8 @@ package cli
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"github.com/creght-dev/creght-cli/internal/creght"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -48,23 +46,27 @@ func resolveRemotePath(input string) (string, error) {
 // inside the workspace root — so `creght push Index.tsx` from page/ means
 // /page/Index.tsx, like git — and falls back to workspace-root relative
 // otherwise (e.g. when operating on another workspace via --dir).
-func resolveWorkspacePath(root string, input string) (string, error) {
+func resolveWorkspacePath(root, input string) (string, error) {
+	return (&invocation{}).resolveWorkspacePath(root, input)
+}
+
+func (r *invocation) resolveWorkspacePath(root string, input string) (string, error) {
 	input = strings.TrimSpace(input)
 	if strings.HasPrefix(input, "/") {
 		return resolveRemotePath(input)
 	}
-	absRoot, err := filepath.Abs(root)
+	absRoot, err := r.store.Abs(root)
 	if err != nil {
 		return resolveRemotePath(input)
 	}
-	if resolved, err := filepath.EvalSymlinks(absRoot); err == nil {
+	if resolved, err := r.evalSymlinks(absRoot); err == nil {
 		absRoot = resolved
 	}
-	cwd, err := os.Getwd()
+	cwd, err := r.getwd()
 	if err != nil {
 		return resolveRemotePath(input)
 	}
-	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
+	if resolved, err := r.evalSymlinks(cwd); err == nil {
 		cwd = resolved
 	}
 	if !isPathInside(absRoot, cwd) {
@@ -91,8 +93,9 @@ func findRemoteFile(files []creght.File, remotePath string) (creght.File, bool) 
 // pulling the whole workspace. Inside a pulled workspace it discovers
 // .creght/state.json like pull/push, so --site_id is optional there.
 func runCat(ctx context.Context, args []string) error {
+	r := invocationFor(ctx)
 	positionals, flagArgs := splitFlagArgs(args)
-	fs := flag.NewFlagSet("cat", flag.ContinueOnError)
+	fs := r.flags("cat")
 	siteID := fs.String("site_id", "", "project_id/site_id")
 	dir := fs.String("dir", ".", "local directory")
 	ref := fs.String("ref", "remote", "which version to read: remote | local")
@@ -103,20 +106,20 @@ func runCat(ctx context.Context, args []string) error {
 		return fmt.Errorf("cat requires exactly one <path> argument, e.g. creght cat page/Index.tsx")
 	}
 
-	resolvedDir, resolvedSiteID, err := resolveSiteWorkspace(*dir, *siteID, !flagWasSet(fs, "dir"), false)
+	resolvedDir, resolvedSiteID, err := r.resolveSiteWorkspace(*dir, *siteID, !flagWasSet(fs, "dir"), false)
 	if err != nil {
 		return err
 	}
 	*dir, *siteID = resolvedDir, resolvedSiteID
 
-	remotePath, err := resolveWorkspacePath(*dir, positionals[0])
+	remotePath, err := r.resolveWorkspacePath(*dir, positionals[0])
 	if err != nil {
 		return err
 	}
 
 	switch *ref {
 	case "local":
-		localFiles, err := localFileSnapshot(*dir)
+		localFiles, err := r.store.LocalFileSnapshot(*dir)
 		if err != nil {
 			return err
 		}
@@ -124,14 +127,14 @@ func runCat(ctx context.Context, args []string) error {
 		if !ok {
 			return fmt.Errorf("local file not found: %s", remotePath)
 		}
-		fmt.Print(entry.Body)
+		fmt.Fprint(r.out, entry.Body)
 		return nil
 	case "remote":
 		projectID, realSiteID, err := parseSiteRef(*siteID)
 		if err != nil {
 			return err
 		}
-		client, _, err := clientFromConfig()
+		client, _, err := r.clientFromConfig()
 		if err != nil {
 			return err
 		}
@@ -143,7 +146,7 @@ func runCat(ctx context.Context, args []string) error {
 		if !ok {
 			return fmt.Errorf("remote file not found: %s", remotePath)
 		}
-		fmt.Print(file.Body)
+		fmt.Fprint(r.out, file.Body)
 		return nil
 	default:
 		return fmt.Errorf("--ref must be remote or local, got %q", *ref)
@@ -152,20 +155,21 @@ func runCat(ctx context.Context, args []string) error {
 
 // diffOneFile prints a line diff (remote vs local) for a single file.
 func diffOneFile(ctx context.Context, projectID string, realSiteID string, dir string, rawPath string) error {
-	remotePath, err := resolveWorkspacePath(dir, rawPath)
+	r := invocationFor(ctx)
+	remotePath, err := r.resolveWorkspacePath(dir, rawPath)
 	if err != nil {
 		return err
 	}
-	ignore, err := loadCreghtIgnore(dir)
+	ignore, err := r.store.LoadCreghtIgnore(dir)
 	if err != nil {
 		return err
 	}
 	if ignore.Matches(remotePath) {
-		fmt.Printf("ignored %s by %s\n", remotePath, creghtIgnoreFileName)
+		fmt.Fprintf(r.out, "ignored %s by %s\n", remotePath, creghtIgnoreFileName)
 		return nil
 	}
 
-	client, _, err := clientFromConfig()
+	client, _, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
@@ -178,7 +182,7 @@ func diffOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 		remoteBody = file.Body
 	}
 
-	localFiles, err := localFileSnapshot(dir)
+	localFiles, err := r.store.LocalFileSnapshot(dir)
 	if err != nil {
 		return err
 	}
@@ -188,10 +192,10 @@ func diffOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 	}
 
 	if remoteBody == localBody {
-		fmt.Printf("no changes: %s\n", remotePath)
+		fmt.Fprintf(r.out, "no changes: %s\n", remotePath)
 		return nil
 	}
-	fmt.Print(unifiedLineDiff("remote:"+remotePath, "local:"+remotePath, remoteBody, localBody))
+	fmt.Fprint(r.out, unifiedLineDiff("remote:"+remotePath, "local:"+remotePath, remoteBody, localBody))
 	return nil
 }
 
@@ -200,20 +204,21 @@ func diffOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 // it three-way merges against the recorded base; overlapping edits write
 // conflict markers. --force overwrites local with the remote copy.
 func pullOneFile(ctx context.Context, projectID string, realSiteID string, dir string, rawPath string, force bool) error {
-	remotePath, err := resolveWorkspacePath(dir, rawPath)
+	r := invocationFor(ctx)
+	remotePath, err := r.resolveWorkspacePath(dir, rawPath)
 	if err != nil {
 		return err
 	}
-	ignore, err := loadCreghtIgnore(dir)
+	ignore, err := r.store.LoadCreghtIgnore(dir)
 	if err != nil {
 		return err
 	}
 	if ignore.Matches(remotePath) {
-		fmt.Printf("ignored %s by %s\n", remotePath, creghtIgnoreFileName)
+		fmt.Fprintf(r.out, "ignored %s by %s\n", remotePath, creghtIgnoreFileName)
 		return nil
 	}
 
-	client, _, err := clientFromConfig()
+	client, cfg, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
@@ -227,11 +232,11 @@ func pullOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 		return fmt.Errorf("remote file not found: %s", remotePath)
 	}
 
-	state, hasState, err := loadWorkspaceState(dir)
+	state, hasState, err := r.store.LoadWorkspaceState(dir)
 	if err != nil {
 		return err
 	}
-	localFiles, err := localFileSnapshot(dir)
+	localFiles, err := r.store.LocalFileSnapshot(dir)
 	if err != nil {
 		return err
 	}
@@ -249,7 +254,7 @@ func pullOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 			if hasConflictMarkers(local.Body) {
 				return fmt.Errorf("%s contains unresolved conflict markers; edit the file or run creght resolve", remotePath)
 			}
-			baseText, ok := readBaseObject(dir, base.Hash)
+			baseText, ok := r.store.ReadBaseObject(dir, base.Hash)
 			if !ok {
 				return fmt.Errorf("%s changed both locally and remotely and no base content is recorded; use --force to overwrite the local file", remotePath)
 			}
@@ -260,27 +265,27 @@ func pullOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 	}
 
 	if localOK && local.Body != writeEntry.Body && (!baseOK || base.Hash != local.Hash) {
-		backupDir, err := writeBackupFiles(dir, "local", map[string]string{remotePath: local.Body})
+		backupDir, err := r.store.WriteBackupFiles(dir, "local", map[string]string{remotePath: local.Body})
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Backed up local file to %s\n", backupDir)
+		fmt.Fprintf(r.out, "Backed up local file to %s\n", backupDir)
 	}
 
-	if err := writePulledFile(dir, writeEntry); err != nil {
+	if err := r.store.WritePulledFile(dir, writeEntry); err != nil {
 		return err
 	}
-	if err := putStateFileEntry(dir, projectID+"/"+realSiteID, currentAPIHost().Host, remoteEntry); err != nil {
+	if err := r.store.PutStateFileEntry(dir, projectID+"/"+realSiteID, cfg.APIHost, remoteEntry); err != nil {
 		return err
 	}
 	if conflicted {
-		fmt.Printf("conflict %s: wrote conflict markers\n", remotePath)
+		fmt.Fprintf(r.out, "conflict %s: wrote conflict markers\n", remotePath)
 		return fmt.Errorf("pulled with conflicts; edit the conflict markers or run creght resolve, then push")
 	}
 	if writeEntry.Body != remoteEntry.Body {
-		fmt.Printf("merged %s\n", remotePath)
+		fmt.Fprintf(r.out, "merged %s\n", remotePath)
 	}
-	fmt.Printf("Pulled %s\n", remotePath)
+	fmt.Fprintf(r.out, "Pulled %s\n", remotePath)
 	return nil
 }
 
@@ -288,21 +293,22 @@ func pullOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 // remote copy moved since the last pull (pull merges it first); with --force it
 // overwrites remote after backing up the diverged remote copy.
 func pushOneFile(ctx context.Context, projectID string, realSiteID string, dir string, rawPath string, force bool) error {
-	remotePath, err := resolveWorkspacePath(dir, rawPath)
+	r := invocationFor(ctx)
+	remotePath, err := r.resolveWorkspacePath(dir, rawPath)
 	if err != nil {
 		return err
 	}
-	ignore, err := loadCreghtIgnore(dir)
+	ignore, err := r.store.LoadCreghtIgnore(dir)
 	if err != nil {
 		return err
 	}
 	if ignore.Matches(remotePath) {
-		fmt.Printf("ignored %s by %s\n", remotePath, creghtIgnoreFileName)
+		fmt.Fprintf(r.out, "ignored %s by %s\n", remotePath, creghtIgnoreFileName)
 		return nil
 	}
 
 	siteRef := projectID + "/" + realSiteID
-	state, hasState, err := loadWorkspaceState(dir)
+	state, hasState, err := r.store.LoadWorkspaceState(dir)
 	if err != nil {
 		return err
 	}
@@ -313,7 +319,7 @@ func pushOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 		return fmt.Errorf("workspace state belongs to %s, not %s", state.SiteID, siteRef)
 	}
 
-	localFiles, err := localFileSnapshot(dir)
+	localFiles, err := r.store.LocalFileSnapshot(dir)
 	if err != nil {
 		return err
 	}
@@ -325,7 +331,7 @@ func pushOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 		return fmt.Errorf("%s contains unresolved conflict markers; edit the file or run creght resolve", remotePath)
 	}
 
-	client, _, err := clientFromConfig()
+	client, cfg, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
@@ -338,10 +344,10 @@ func pushOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 		return fmt.Errorf("%s is readonly", remotePath)
 	}
 	if remoteOK && remoteEntry.Hash == local.Hash {
-		if err := putStateFileEntry(dir, siteRef, currentAPIHost().Host, remoteEntry); err != nil {
+		if err := r.store.PutStateFileEntry(dir, siteRef, cfg.APIHost, remoteEntry); err != nil {
 			return err
 		}
-		fmt.Printf("%s is already up to date\n", remotePath)
+		fmt.Fprintf(r.out, "%s is already up to date\n", remotePath)
 		return nil
 	}
 
@@ -357,11 +363,11 @@ func pushOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 		}
 	}
 	if force && remoteOK && (!baseOK || remoteEntry.Hash != base.Hash) {
-		backupDir, err := writeBackupFiles(dir, "remote", map[string]string{remotePath: remoteEntry.Body})
+		backupDir, err := r.store.WriteBackupFiles(dir, "remote", map[string]string{remotePath: remoteEntry.Body})
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Backed up remote file to %s\n", backupDir)
+		fmt.Fprintf(r.out, "Backed up remote file to %s\n", backupDir)
 	}
 
 	action := createFileAction(remotePath, local.Body)
@@ -371,10 +377,10 @@ func pushOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 	if _, err := client.DoSiteAction(ctx, projectID, realSiteID, newClientID(), []creght.SiteActionChange{action.Action}); err != nil {
 		return err
 	}
-	if err := putStateFileEntry(dir, siteRef, currentAPIHost().Host, snapshotEntry{Path: remotePath, Hash: local.Hash, Body: local.Body}); err != nil {
+	if err := r.store.PutStateFileEntry(dir, siteRef, cfg.APIHost, snapshotEntry{Path: remotePath, Hash: local.Hash, Body: local.Body}); err != nil {
 		return err
 	}
-	fmt.Printf("Pushed %s\n", remotePath)
+	fmt.Fprintf(r.out, "Pushed %s\n", remotePath)
 	return nil
 }
 
@@ -390,8 +396,9 @@ func pushOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 // local copy is still there and not ignored, the next push re-creates the
 // remote file, so say so instead of letting it come back unexplained.
 func runRemove(ctx context.Context, args []string) error {
+	r := invocationFor(ctx)
 	positionals, flagArgs := splitFlagArgs(args)
-	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
+	fs := r.flags("rm")
 	siteID := fs.String("site_id", "", "project_id/site_id")
 	dir := fs.String("dir", ".", "local directory")
 	if err := fs.Parse(flagArgs); err != nil {
@@ -401,16 +408,16 @@ func runRemove(ctx context.Context, args []string) error {
 		return fmt.Errorf("rm requires exactly one <path> argument, e.g. creght rm docs/notes.md")
 	}
 
-	resolvedDir, resolvedSiteID, err := resolveSiteWorkspace(*dir, *siteID, !flagWasSet(fs, "dir"), false)
+	resolvedDir, resolvedSiteID, err := r.resolveSiteWorkspace(*dir, *siteID, !flagWasSet(fs, "dir"), false)
 	if err != nil {
 		return err
 	}
 	*dir, *siteID = resolvedDir, resolvedSiteID
-	if err := refuseSnapshotWorkspace(*dir, "rm"); err != nil {
+	if err := r.store.RefuseSnapshotWorkspace(*dir, "rm"); err != nil {
 		return err
 	}
 
-	remotePath, err := resolveWorkspacePath(*dir, positionals[0])
+	remotePath, err := r.resolveWorkspacePath(*dir, positionals[0])
 	if err != nil {
 		return err
 	}
@@ -419,7 +426,7 @@ func runRemove(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	client, _, err := clientFromConfig()
+	client, _, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
@@ -435,22 +442,22 @@ func runRemove(ctx context.Context, args []string) error {
 	if _, err := client.DoSiteAction(ctx, projectID, realSiteID, newClientID(), changes); err != nil {
 		return err
 	}
-	if err := dropStateFileEntry(*dir, remotePath); err != nil {
+	if err := r.store.DropStateFileEntry(*dir, remotePath); err != nil {
 		return err
 	}
-	fmt.Printf("deleted remote %s\n", remotePath)
+	fmt.Fprintf(r.out, "deleted remote %s\n", remotePath)
 
-	localPath, err := remotePathToLocal(*dir, remotePath)
+	localPath, err := r.store.RemotePathToLocal(*dir, remotePath)
 	if err == nil {
-		if _, statErr := os.Stat(localPath); statErr == nil {
-			ignore, ignoreErr := loadCreghtIgnore(*dir)
+		if _, statErr := r.store.Stat(localPath); statErr == nil {
+			ignore, ignoreErr := r.store.LoadCreghtIgnore(*dir)
 			if ignoreErr == nil && !ignore.Matches(remotePath) {
-				fmt.Printf("local copy kept at %s; creght push will re-create the remote file until you delete it locally too\n", localPath)
+				fmt.Fprintf(r.out, "local copy kept at %s; creght push will re-create the remote file until you delete it locally too\n", localPath)
 			} else {
-				fmt.Printf("local copy kept at %s (ignored by .creghtignore, so push leaves it alone)\n", localPath)
+				fmt.Fprintf(r.out, "local copy kept at %s (ignored by .creghtignore, so push leaves it alone)\n", localPath)
 			}
 		}
 	}
-	fmt.Printf("rm does not publish. Use creght publish to promote the change to the live site.\n")
+	fmt.Fprintf(r.out, "rm does not publish. Use creght publish to promote the change to the live site.\n")
 	return nil
 }

@@ -65,6 +65,16 @@ func NewClient(baseURL string, token string) *Client {
 	}
 }
 
+// NewEmbeddedClient pins requests to the caller's endpoint and transport.
+func NewEmbeddedClient(baseURL, token string, transport *http.Transport) *Client {
+	c := NewClient(baseURL, token)
+	c.http.Transport = transport
+	c.http.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errors.New("redirects are disabled for embedded Creght requests")
+	}
+	return c
+}
+
 // NewClientWithTokenFunc is NewClient for a caller that owns the token's
 // lifetime: tokenFunc is called before every request.
 func NewClientWithTokenFunc(baseURL string, tokenFunc func(ctx context.Context) (string, error)) *Client {

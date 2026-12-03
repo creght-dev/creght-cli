@@ -9,6 +9,7 @@ import (
 
 // Plan is what push would do to the remote site, against the recorded base.
 type Plan struct {
+	store  Storage
 	root   string
 	ctx    syncPlanContext
 	remote map[string]SnapshotEntry
@@ -21,7 +22,7 @@ func (s *Syncer) Plan(ctx context.Context, allowDelete bool) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	return Plan{root: s.dir, ctx: planCtx, remote: s.currentRemoteFileSnapshot()}, nil
+	return Plan{store: s.store, root: s.dir, ctx: planCtx, remote: s.currentRemoteFileSnapshot()}, nil
 }
 
 // HasConflicts reports whether push would refuse to run.
@@ -29,7 +30,7 @@ func (p Plan) HasConflicts() bool { return p.ctx.plan.hasConflicts() }
 
 // Result is the plan in diff --json form.
 func (p Plan) Result() DiffResult {
-	return diffResult(p.ctx.plan, ConflictJSONDetails(p.root, p.ctx, p.remote))
+	return diffResult(p.ctx.plan, p.store.ConflictJSONDetails(p.root, p.ctx, p.remote))
 }
 
 // LocalChanges are the changes push would make.
@@ -69,7 +70,7 @@ type conflictJSONDetail struct {
 
 // conflictJSONDetails computes per-conflict detail for diff --json from the
 // plan context and the current remote snapshot.
-func ConflictJSONDetails(root string, planCtx syncPlanContext, remote map[string]SnapshotEntry) map[string]conflictJSONDetail {
+func (store Storage) ConflictJSONDetails(root string, planCtx syncPlanContext, remote map[string]SnapshotEntry) map[string]conflictJSONDetail {
 	details := map[string]conflictJSONDetail{}
 	for _, c := range planCtx.plan.Conflicts {
 		detail := conflictJSONDetail{reason: c.Reason}
@@ -77,7 +78,7 @@ func ConflictJSONDetails(root string, planCtx syncPlanContext, remote map[string
 		local, localOK := planCtx.localFiles[c.Path]
 		remoteEntry, remoteOK := remote[c.Path]
 		if baseOK && localOK && remoteOK && !HasConflictMarkers(local.Body) {
-			if baseText, ok := ReadBaseObject(root, base.Hash); ok {
+			if baseText, ok := store.ReadBaseObject(root, base.Hash); ok {
 				detail.baseToLocalDiff = UnifiedLineDiff("base:"+c.Path, "local:"+c.Path, baseText, local.Body)
 				detail.baseToRemoteDiff = UnifiedLineDiff("base:"+c.Path, "remote:"+c.Path, baseText, remoteEntry.Body)
 				_, clean := Merge3(baseText, local.Body, remoteEntry.Body)

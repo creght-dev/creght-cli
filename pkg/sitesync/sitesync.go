@@ -1,7 +1,6 @@
 // Package sitesync syncs Creght site code between a local directory and the
 // platform: the pull, diff, push, resolve and version list of the creght CLI,
-// as a library. The CLI's own commands run through this package, so the two
-// never drift apart.
+// as a library. The CLI and this package share the same workspace engine.
 //
 // A directory synced with this package is an ordinary creght workspace —
 // .creght/state.json, the recorded base under .creght/base/, conflict markers
@@ -28,7 +27,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"path/filepath"
 	"strings"
 
@@ -62,10 +60,9 @@ type Client struct {
 
 // New returns a Client for opts.Host.
 func New(opts Options) (*Client, error) {
-	host := workspace.CanonicalAPIHost(opts.Host)
-	u, err := url.Parse(host)
-	if host == "" || err != nil || u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("sitesync: invalid Host %q: want an absolute URL such as https://creght.cn", opts.Host)
+	host, err := workspace.SyncAPIHost(opts.Host)
+	if err != nil {
+		return nil, err
 	}
 	token := opts.Token
 	if token == nil {

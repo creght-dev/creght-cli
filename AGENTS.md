@@ -30,21 +30,19 @@ The CLI does not render sites locally. Rendering, CMS, assets, and realtime prev
 
 ## Layout
 
-- `internal/workspace`: the sync engine — workspace format (`.creght/state.json`,
-  base objects under `.creght/base/`, `.creghtignore`), three-way merge and
-  conflict markers, the push plan, pull, push, version snapshots. The only
-  implementation; never reads the CLI's `config.json` and never prints to
-  stdout: the API host to stamp and an `io.Writer` for progress are passed in.
-- `pkg/sitesync`: the public Go API over it (`Pull`, `Diff`, `Push`,
-  `Resolve`, `Conflicts`, `Versions`), for programs that sync site code without
-  running the CLI. The caller supplies the host and a token function. It is a
-  public, versioned API: change its signatures only with a minor version bump
-  and a note in the release, and keep `DiffResult` identical to
-  `creght diff --json`.
-- `internal/cli`: the commands. `pull`, `push`, `resolve` and `version list`
-  run through `pkg/sitesync`; `diff` and the single-file commands use
-  `internal/workspace` directly (`workspace_aliases.go` keeps the old
-  lowercase names). `internal/creght` is the HTTP client.
+- `internal/workspace`: the shared sync engine for the standalone CLI and both
+  Go packages. It owns `.creght/state.json`, base objects, ignore rules,
+  merge, conflict resolution, push plans and version snapshots. Its storage
+  takes a caller-supplied filesystem or defaults to native disk.
+- `pkg/sitesync`: the public Go API for direct disk workspace operations.
+  Change its signatures only with a minor version bump and a release note.
+  Keep `DiffResult` identical to `creght diff --json`.
+- `pkg/cli`: the public in-process CLI for hosts that provide credentials, I/O,
+  cwd and a filesystem. The embedded command allowlist and production publish
+  setting live in `internal/cli/embedded.go`.
+- `internal/cli`: the command registration and handlers. Only standalone
+  invocations use desktop config, token commands and auto-update.
+  `internal/creght` is the HTTP client.
 
 The module path is `github.com/creght-dev/creght-cli`. The repository is
 licensed under Apache-2.0 (`LICENSE`, `NOTICE`).

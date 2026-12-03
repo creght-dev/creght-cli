@@ -2,12 +2,10 @@ package cli
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"github.com/creght-dev/creght-cli/internal/creght"
 	"io"
 	"net/url"
-	"os"
 	"strings"
 	"text/tabwriter"
 )
@@ -39,7 +37,8 @@ type liveURL struct {
 }
 
 func runURL(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("url", flag.ContinueOnError)
+	r := invocationFor(ctx)
+	fs := r.flags("url")
 	siteID, dir := siteTargetFlags(fs)
 	open := fs.Bool("open", false, "open the preview URL in the browser")
 	jsonOut := fs.Bool("json", false, "output the addresses as JSON")
@@ -50,30 +49,34 @@ func runURL(ctx context.Context, args []string) error {
 		return fmt.Errorf("url does not accept positional arguments; use --site_id=<project_id>/<site_id>")
 	}
 
-	projectID, realSiteID, _, err := resolveSiteTarget(fs, *siteID, *dir, *jsonOut)
+	if *open && r.embedded != nil {
+		return embeddedUnsupported("creght url --open", "opening a browser is disabled")
+	}
+
+	projectID, realSiteID, _, err := r.resolveSiteTarget(fs, *siteID, *dir, *jsonOut)
 	if err != nil {
 		return err
 	}
 
-	client, cfg, err := clientFromConfig()
+	client, cfg, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
 
-	urls, err := siteAddresses(ctx, client, cfg, projectID, realSiteID)
+	urls, err := r.siteAddresses(ctx, client, cfg, projectID, realSiteID)
 	if err != nil {
 		return err
 	}
 
 	if *jsonOut {
-		if err := printJSON(urls); err != nil {
+		if err := r.printJSON(urls); err != nil {
 			return err
 		}
 	} else {
-		printSiteURLs(os.Stdout, urls)
+		printSiteURLs(r.out, urls)
 	}
 	if urls.liveErr != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not read the published domains: %v\n", urls.liveErr)
+		fmt.Fprintf(r.errOut, "warning: could not read the published domains: %v\n", urls.liveErr)
 	}
 
 	if *open {
@@ -88,7 +91,7 @@ func runURL(ctx context.Context, args []string) error {
 // siteAddresses collects every address for a site. A failure to read the
 // publish state is not fatal: the preview and editor URLs are still worth
 // printing, and legacy sites can lack a publish panel entirely.
-func siteAddresses(ctx context.Context, client *creght.Client, cfg Config, projectID string, siteID string) (siteURLs, error) {
+func (r *invocation) siteAddresses(ctx context.Context, client *creght.Client, cfg Config, projectID string, siteID string) (siteURLs, error) {
 	info, err := client.GetSystemInfo(ctx)
 	if err != nil {
 		return siteURLs{}, err
@@ -96,7 +99,7 @@ func siteAddresses(ctx context.Context, client *creght.Client, cfg Config, proje
 
 	urls := siteURLs{
 		Preview: previewURLForHost(info.SelfAPIHost, siteID),
-		Editor:  siteEditorURL(defaultWebHost(cfg.APIHost), projectID, siteID),
+		Editor:  siteEditorURL(r.webHost(cfg.APIHost), projectID, siteID),
 		Live:    []liveURL{},
 	}
 

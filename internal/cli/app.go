@@ -5,18 +5,17 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/creght-dev/creght-cli/internal/creght"
-	"github.com/creght-dev/creght-cli/pkg/sitesync"
 	"io"
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
-	"github.com/spf13/viper"
+	"github.com/creght-dev/creght-cli/internal/creght"
+	"github.com/creght-dev/creght-cli/internal/workspace"
+	"github.com/creght-dev/creght-cli/pkg/sitesync"
 )
 
 const (
@@ -40,7 +39,7 @@ func defaultAPIHost() string {
 		return v
 	}
 
-	if v := strings.TrimSpace(viper.GetString("api_host")); v != "" {
+	if v := strings.TrimSpace(desktopViper.GetString("api_host")); v != "" {
 		return v
 	}
 
@@ -48,10 +47,14 @@ func defaultAPIHost() string {
 }
 
 func defaultWebHost(apiHost string) string {
-	if v := strings.TrimSpace(viper.GetString("web_host")); v != "" {
+	if v := strings.TrimSpace(desktopViper.GetString("web_host")); v != "" {
 		return v
 	}
 
+	return webHostFromAPIHost(apiHost)
+}
+
+func webHostFromAPIHost(apiHost string) string {
 	// 线上的网页和 API 同域（creght.cn / creght.com / talizen.com 各是一个集群），
 	// 跟着 API host 走；写死 creght.cn 会把连 com 的用户送去 cn 登录。
 	u, err := url.Parse(apiHost)
@@ -334,13 +337,14 @@ func checkConfigKey(key string) error {
 }
 
 func runProjectList(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("project", flag.ContinueOnError)
+	r := invocationFor(ctx)
+	fs := r.flags("project")
 	err := fs.Parse(args)
 	if err != nil {
 		return err
 	}
 
-	client, _, err := clientFromConfig()
+	client, _, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
@@ -351,9 +355,9 @@ func runProjectList(ctx context.Context, args []string) error {
 	}
 
 	for _, project := range projects.List {
-		fmt.Printf("%s\t%s\n", project.ID, project.Name)
+		fmt.Fprintf(r.out, "%s\t%s\n", project.ID, project.Name)
 		for _, site := range project.SiteList {
-			fmt.Printf("  %s/%s\t%s\n", project.ID, site.ID, site.Name)
+			fmt.Fprintf(r.out, "  %s/%s\t%s\n", project.ID, site.ID, site.Name)
 		}
 	}
 
@@ -413,8 +417,9 @@ func runProjectCreate(ctx context.Context, args []string) error {
 }
 
 func runPull(ctx context.Context, args []string) error {
+	r := invocationFor(ctx)
 	positionals, flagArgs := splitFlagArgs(args)
-	fs := flag.NewFlagSet("pull", flag.ContinueOnError)
+	fs := r.flags("pull")
 	siteID := fs.String("site_id", "", "project_id/site_id")
 	dir := fs.String("dir", ".", "local directory")
 	force := fs.Bool("force", false, "overwrite local files with the remote workspace")
@@ -423,21 +428,19 @@ func runPull(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	resolvedDir, resolvedSiteID, err := resolveSiteWorkspace(*dir, *siteID, !flagWasSet(fs, "dir"), false)
+	resolvedDir, resolvedSiteID, err := r.resolveSiteWorkspace(*dir, *siteID, !flagWasSet(fs, "dir"), false)
 	if err != nil {
 		return err
 	}
 	*dir, *siteID = resolvedDir, resolvedSiteID
 	if !flagWasSet(fs, "dir") {
-		printWorkspaceNotice(*dir)
+		r.printWorkspaceNotice(*dir)
 	}
 
 	projectID, realSiteID, err := parseSiteRef(*siteID)
 	if err != nil {
 		return err
 	}
-	site := sitesync.Site{ProjectID: projectID, SiteID: realSiteID}
-
 	if len(positionals) > 1 {
 		return fmt.Errorf("pull accepts at most one <path> argument")
 	}
@@ -449,55 +452,55 @@ func runPull(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		syncClient, cfg, err := syncClientFromConfig()
+		client, cfg, err := r.syncClient()
 		if err != nil {
 			return err
 		}
-		res, err := syncClient.Pull(ctx, *dir, site, sitesync.PullOptions{VersionNo: no})
+		res, err := r.store.PullVersionSnapshot(ctx, client, projectID, realSiteID, *dir, cfg.APIHost, no)
 		if err != nil {
-			return withAuthHint(err, cfg)
+			return err
 		}
-		printSnapshotPull(site, res)
+		printSnapshotPull(r.out, res)
 		return nil
 	}
-	if err := refuseSnapshotWorkspace(*dir, "pull without --version_no"); err != nil {
+	if err := r.store.RefuseSnapshotWorkspace(*dir, "pull without --version_no"); err != nil {
 		return err
 	}
 	if len(positionals) == 1 {
 		return pullOneFile(ctx, projectID, realSiteID, *dir, positionals[0], *force)
 	}
 
-	syncClient, cfg, err := syncClientFromConfig()
+	client, cfg, err := r.syncClient()
 	if err != nil {
 		return err
 	}
-	res, err := syncClient.Pull(ctx, *dir, site, sitesync.PullOptions{Force: *force})
+	root, err := r.store.Abs(*dir)
 	if err != nil {
-		return withAuthHint(err, cfg)
+		return err
+	}
+	res, err := r.store.Pull(ctx, client, projectID, realSiteID, root, cfg.APIHost, workspace.PullOptions{Force: *force}, r.out)
+	if err != nil {
+		return err
 	}
 
-	client, _, err := clientFromConfig()
-	if err != nil {
-		return err
-	}
-	editorURL := siteEditorURL(defaultWebHost(cfg.APIHost), projectID, realSiteID)
+	editorURL := siteEditorURL(r.webHost(cfg.APIHost), projectID, realSiteID)
 	previewURL, _ := previewURL(ctx, client, realSiteID)
 	for _, path := range res.Merged {
-		fmt.Printf("merged %s\n", path)
+		fmt.Fprintf(r.out, "merged %s\n", path)
 	}
 	for _, path := range res.Conflicted {
-		fmt.Printf("conflict %s: wrote conflict markers\n", path)
+		fmt.Fprintf(r.out, "conflict %s: wrote conflict markers\n", path)
 	}
 	if res.BackupDir != "" {
-		fmt.Printf("Backed up overwritten local files to %s\n", res.BackupDir)
+		fmt.Fprintf(r.out, "Backed up overwritten local files to %s\n", res.BackupDir)
 	}
-	fmt.Printf("Pulled %d changes into %s\n", res.Changed, *dir)
+	fmt.Fprintf(r.out, "Pulled %d changes into %s\n", res.Changed, *dir)
 	if res.AgentsFileCreated {
-		fmt.Printf("Generated AGENTS.md for Creght agent context\n")
+		fmt.Fprintf(r.out, "Generated AGENTS.md for Creght agent context\n")
 	}
-	fmt.Printf("Editor: %s\n", editorURL)
+	fmt.Fprintf(r.out, "Editor: %s\n", editorURL)
 	if previewURL != "" {
-		fmt.Printf("Preview: %s\n", previewURL)
+		fmt.Fprintf(r.out, "Preview: %s\n", previewURL)
 	}
 
 	if len(res.Conflicted) > 0 {
@@ -506,21 +509,20 @@ func runPull(ctx context.Context, args []string) error {
 	return nil
 }
 
-func printSnapshotPull(site sitesync.Site, res sitesync.PullResult) {
-	snap := res.Snapshot
+func printSnapshotPull(out io.Writer, snap workspace.SnapshotResult) {
 	label := fmt.Sprintf("version %d", snap.VersionNo)
 	if snap.VersionID > 0 {
 		label = versionLabel(snap.VersionNo, snap.VersionID)
 	}
-	fmt.Printf("Pulled %s of %s into %s: %d file(s)", label, site, res.Dir, snap.Files)
+	fmt.Fprintf(out, "Pulled %s of %s into %s: %d file(s)", label, snap.SiteRef, snap.Dir, snap.Files)
 	if snap.Removed > 0 {
-		fmt.Printf(", removed %d file(s) not in this version", snap.Removed)
+		fmt.Fprintf(out, ", removed %d file(s) not in this version", snap.Removed)
 	}
-	fmt.Println()
+	fmt.Fprintln(out)
 	if snap.Note != "" {
-		fmt.Printf("note: %s\n", snap.Note)
+		fmt.Fprintf(out, "note: %s\n", snap.Note)
 	}
-	fmt.Println("This is a read-only snapshot: push is disabled here. Pull another version with --version_no to switch.")
+	fmt.Fprintln(out, "This is a read-only snapshot: push is disabled here. Pull another version with --version_no to switch.")
 }
 
 func siteEditorURL(webHost string, projectID string, siteID string) string {
@@ -528,8 +530,9 @@ func siteEditorURL(webHost string, projectID string, siteID string) string {
 }
 
 func runPush(ctx context.Context, args []string) error {
+	r := invocationFor(ctx)
 	positionals, flagArgs := splitFlagArgs(args)
-	fs := flag.NewFlagSet("push", flag.ContinueOnError)
+	fs := r.flags("push")
 	siteID := fs.String("site_id", "", "project_id/site_id")
 	dir := fs.String("dir", ".", "local directory")
 	allowDelete := fs.Bool("delete", false, "delete remote files/functions that were removed locally")
@@ -539,20 +542,20 @@ func runPush(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	resolvedDir, resolvedSiteID, err := resolveSiteWorkspace(*dir, *siteID, !flagWasSet(fs, "dir"), true)
+	resolvedDir, resolvedSiteID, err := r.resolveSiteWorkspace(*dir, *siteID, !flagWasSet(fs, "dir"), true)
 	if err != nil {
 		return err
 	}
 	*dir, *siteID = resolvedDir, resolvedSiteID
 	if !flagWasSet(fs, "dir") {
-		printWorkspaceNotice(*dir)
+		r.printWorkspaceNotice(*dir)
 	}
 
 	projectID, realSiteID, err := parseSiteRef(*siteID)
 	if err != nil {
 		return err
 	}
-	if err := refuseSnapshotWorkspace(*dir, "push"); err != nil {
+	if err := r.store.RefuseSnapshotWorkspace(*dir, "push"); err != nil {
 		return err
 	}
 
@@ -563,32 +566,51 @@ func runPush(ctx context.Context, args []string) error {
 		return pushOneFile(ctx, projectID, realSiteID, *dir, positionals[0], *force)
 	}
 
-	syncClient, cfg, err := syncClientFromConfig()
+	client, cfg, err := r.syncClient()
 	if err != nil {
 		return err
 	}
-	if _, err := syncClient.Push(ctx, *dir, sitesync.PushOptions{Delete: *allowDelete, Force: *force, SkipConflicts: *skipConflicts}); err != nil {
-		return withAuthHint(err, cfg)
+	state, hasState, err := r.store.LoadWorkspaceState(*dir)
+	if err != nil {
+		return err
+	}
+	if !hasState {
+		return fmt.Errorf("%s is not a creght workspace (missing .creght/state.json); pull the site into it first", *dir)
+	}
+	site, err := sitesync.ParseSite(state.SiteID)
+	if err != nil {
+		return fmt.Errorf("%s: .creght/state.json: %w", *dir, err)
+	}
+	syncer, err := r.store.NewSyncer(client, site.ProjectID, site.SiteID, *dir, cfg.APIHost, r.out)
+	if err != nil {
+		return err
+	}
+	if *force {
+		_, err = syncer.Push(ctx)
+	} else {
+		_, err = syncer.PushSafe(ctx, *allowDelete, *skipConflicts)
+	}
+	if err != nil {
+		return err
 	}
 
-	absDir, err := filepath.Abs(*dir)
+	absDir, err := r.store.Abs(*dir)
 	if err != nil {
 		absDir = *dir
 	}
-	fmt.Printf("Pushed %s -> %s/%s\n", absDir, projectID, realSiteID)
+	fmt.Fprintf(r.out, "Pushed %s -> %s/%s\n", absDir, projectID, realSiteID)
 	// The push is already done, so a preview host that cannot be resolved is a
 	// missing line, not a failed command.
-	if client, _, err := clientFromConfig(); err == nil {
-		if preview, err := previewURL(ctx, client, realSiteID); err == nil && preview != "" {
-			fmt.Printf("Preview: %s\n", preview)
-		}
+	if preview, err := previewURL(ctx, client, realSiteID); err == nil && preview != "" {
+		fmt.Fprintf(r.out, "Preview: %s\n", preview)
 	}
 	return nil
 }
 
 func runDiff(ctx context.Context, args []string) error {
+	r := invocationFor(ctx)
 	positionals, flagArgs := splitFlagArgs(args)
-	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
+	fs := r.flags("diff")
 	siteID := fs.String("site_id", "", "project_id/site_id")
 	dir := fs.String("dir", ".", "local directory")
 	allowDelete := fs.Bool("delete", false, "show remote deletions for files/functions removed locally")
@@ -597,20 +619,20 @@ func runDiff(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	resolvedDir, resolvedSiteID, err := resolveSiteWorkspace(*dir, *siteID, !flagWasSet(fs, "dir"), true)
+	resolvedDir, resolvedSiteID, err := r.resolveSiteWorkspace(*dir, *siteID, !flagWasSet(fs, "dir"), true)
 	if err != nil {
 		return err
 	}
 	*dir, *siteID = resolvedDir, resolvedSiteID
 	if !flagWasSet(fs, "dir") && !*jsonOut {
-		printWorkspaceNotice(*dir)
+		r.printWorkspaceNotice(*dir)
 	}
 
 	projectID, realSiteID, err := parseSiteRef(*siteID)
 	if err != nil {
 		return err
 	}
-	if err := refuseSnapshotWorkspace(*dir, "diff"); err != nil {
+	if err := r.store.RefuseSnapshotWorkspace(*dir, "diff"); err != nil {
 		return err
 	}
 
@@ -621,12 +643,12 @@ func runDiff(ctx context.Context, args []string) error {
 		return diffOneFile(ctx, projectID, realSiteID, *dir, positionals[0])
 	}
 
-	client, cfg, err := clientFromConfig()
+	client, cfg, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
 
-	syncer, err := NewSyncer(client, projectID, realSiteID, *dir, cfg.APIHost, os.Stdout)
+	syncer, err := r.store.NewSyncer(client, projectID, realSiteID, *dir, cfg.APIHost, r.out)
 	if err != nil {
 		return err
 	}
@@ -638,9 +660,9 @@ func runDiff(ctx context.Context, args []string) error {
 		return err
 	}
 	if *jsonOut {
-		return printJSON(plan.Result())
+		return r.printJSON(plan.Result())
 	}
-	plan.Print(os.Stdout)
+	plan.Print(r.out)
 	if plan.HasConflicts() {
 		return fmt.Errorf("diff has conflicts; run creght pull to merge remote changes, then resolve any conflict markers before pushing")
 	}
@@ -648,7 +670,11 @@ func runDiff(ctx context.Context, args []string) error {
 }
 
 func runPublish(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("publish", flag.ContinueOnError)
+	r := invocationFor(ctx)
+	if r.embedded != nil && !r.embedded.AllowPublish {
+		return embeddedUnsupported("creght publish", "publishing is disabled by the host")
+	}
+	fs := r.flags("publish")
 	siteID := fs.String("site_id", "", "project_id/site_id")
 	note := fs.String("note", "", "publish note")
 	err := fs.Parse(args)
@@ -665,7 +691,7 @@ func runPublish(ctx context.Context, args []string) error {
 		return err
 	}
 
-	client, _, err := clientFromConfig()
+	client, _, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
@@ -675,7 +701,7 @@ func runPublish(ctx context.Context, args []string) error {
 		return err
 	}
 
-	printPublishResult(os.Stdout, projectID, realSiteID, result, liveURLScheme(ctx, client))
+	printPublishResult(r.out, projectID, realSiteID, result, liveURLScheme(ctx, client))
 	return nil
 }
 
@@ -755,24 +781,24 @@ func parseSiteRef(ref string) (string, string, error) {
 // printWorkspaceNotice reports which discovered workspace root a command
 // operates on when it is not the current directory, so accidentally acting on
 // an ancestor workspace is visible before anything happens.
-func printWorkspaceNotice(root string) {
-	cwd, err := os.Getwd()
+func (r *invocation) printWorkspaceNotice(root string) {
+	cwd, err := r.getwd()
 	if err != nil {
 		return
 	}
-	absRoot, err := filepath.Abs(root)
+	absRoot, err := r.store.Abs(root)
 	if err != nil {
 		return
 	}
 	rootResolved, cwdResolved := absRoot, cwd
-	if r, err := filepath.EvalSymlinks(absRoot); err == nil {
-		rootResolved = r
+	if resolved, err := r.evalSymlinks(absRoot); err == nil {
+		rootResolved = resolved
 	}
-	if c, err := filepath.EvalSymlinks(cwd); err == nil {
+	if c, err := r.evalSymlinks(cwd); err == nil {
 		cwdResolved = c
 	}
 	if rootResolved != cwdResolved {
-		fmt.Printf("workspace: %s\n", absRoot)
+		fmt.Fprintf(r.out, "workspace: %s\n", absRoot)
 	}
 }
 

@@ -1,37 +1,25 @@
 package cli
 
 import (
-	"errors"
-	"fmt"
-	"os"
-
-	"github.com/creght-dev/creght-cli/pkg/sitesync"
+	"github.com/creght-dev/creght-cli/internal/creght"
+	"github.com/creght-dev/creght-cli/internal/workspace"
 )
 
-// syncClientFromConfig is clientFromConfig for the commands that run through
-// pkg/sitesync (pull, push, resolve, version list): the same host and token,
-// with the plan and progress lines going to stdout as before.
-func syncClientFromConfig() (*sitesync.Client, Config, error) {
+// syncClient uses the same canonical deployment and lazy token lookup that
+// pkg/sitesync uses. The sync implementation itself lives in internal/workspace.
+func (r *invocation) syncClient() (*creght.Client, Config, error) {
+	if r.embedded != nil {
+		return r.clientFromConfig()
+	}
 	cfg, err := loadConfig()
 	if err != nil {
 		return nil, Config{}, err
 	}
-	client, err := sitesync.New(sitesync.Options{
-		Host:  cfg.APIHost,
-		Token: cfg.tokenFunc(),
-		Log:   os.Stdout,
-	})
+	host, err := workspace.SyncAPIHost(cfg.APIHost)
 	if err != nil {
-		return nil, Config{}, err
+		return nil, cfg, err
 	}
+	client := creght.NewClientWithTokenFunc(host, cfg.tokenFunc())
+	client.SetAuthHint(authHint(cfg))
 	return client, cfg, nil
-}
-
-// withAuthHint adds the line saying where the rejected token came from, which
-// the package cannot know; see authHint.
-func withAuthHint(err error, cfg Config) error {
-	if err != nil && errors.Is(err, sitesync.ErrUnauthorized) {
-		return fmt.Errorf("%w\n%s", err, authHint(cfg))
-	}
-	return err
 }

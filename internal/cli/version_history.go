@@ -2,10 +2,9 @@ package cli
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"github.com/creght-dev/creght-cli/internal/creght"
-	"os"
+	"io"
 	"sort"
 	"strings"
 )
@@ -64,8 +63,9 @@ func sortedPaths(sets ...map[string]creght.File) []string {
 
 // runVersionCat prints one file as of one version.
 func runVersionCat(ctx context.Context, args []string) error {
+	r := invocationFor(ctx)
 	positionals, flagArgs := splitFlagArgs(args)
-	fs := flag.NewFlagSet("version cat", flag.ContinueOnError)
+	fs := r.flags("version cat")
 	siteID, dir := siteTargetFlags(fs)
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
@@ -75,11 +75,11 @@ func runVersionCat(ctx context.Context, args []string) error {
 	}
 	version, target := positionals[0], normalizeSitePath(positionals[1])
 
-	projectID, realSiteID, _, err := resolveSiteTarget(fs, *siteID, *dir, true)
+	projectID, realSiteID, _, err := r.resolveSiteTarget(fs, *siteID, *dir, true)
 	if err != nil {
 		return err
 	}
-	client, _, err := clientFromConfig()
+	client, _, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
@@ -92,14 +92,15 @@ func runVersionCat(ctx context.Context, args []string) error {
 	if !ok {
 		return fmt.Errorf("%s does not exist in version %s", target, version)
 	}
-	_, err = os.Stdout.WriteString(file.Body)
+	_, err = io.WriteString(r.out, file.Body)
 	return err
 }
 
 // runVersionDiff compares two versions, or one version against the live files.
 func runVersionDiff(ctx context.Context, args []string) error {
+	r := invocationFor(ctx)
 	positionals, flagArgs := splitFlagArgs(args)
-	fs := flag.NewFlagSet("version diff", flag.ContinueOnError)
+	fs := r.flags("version diff")
 	siteID, dir := siteTargetFlags(fs)
 	nameOnly := fs.Bool("name_only", false, "list changed paths without bodies")
 	if err := fs.Parse(flagArgs); err != nil {
@@ -115,11 +116,11 @@ func runVersionDiff(ctx context.Context, args []string) error {
 		to = positionals[1]
 	}
 
-	projectID, realSiteID, _, err := resolveSiteTarget(fs, *siteID, *dir, true)
+	projectID, realSiteID, _, err := r.resolveSiteTarget(fs, *siteID, *dir, true)
 	if err != nil {
 		return err
 	}
-	client, _, err := clientFromConfig()
+	client, _, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
@@ -145,21 +146,21 @@ func runVersionDiff(ctx context.Context, args []string) error {
 		switch {
 		case hadBefore && !hasAfter:
 			changes++
-			fmt.Printf("deleted  %s\n", p)
+			fmt.Fprintf(r.out, "deleted  %s\n", p)
 		case !hadBefore && hasAfter:
 			changes++
-			fmt.Printf("added    %s\n", p)
+			fmt.Fprintf(r.out, "added    %s\n", p)
 		case b.Body != a.Body:
 			changes++
-			fmt.Printf("changed  %s\n", p)
+			fmt.Fprintf(r.out, "changed  %s\n", p)
 		}
 	}
 	if changes == 0 {
-		fmt.Printf("v%s and %s are identical\n", from, toLabel)
+		fmt.Fprintf(r.out, "v%s and %s are identical\n", from, toLabel)
 		return nil
 	}
 	if !*nameOnly {
-		fmt.Printf("\n%d file(s) differ between v%s and %s; use `creght version cat` to read either side\n", changes, from, toLabel)
+		fmt.Fprintf(r.out, "\n%d file(s) differ between v%s and %s; use `creght version cat` to read either side\n", changes, from, toLabel)
 	}
 	return nil
 }
@@ -173,8 +174,9 @@ func runVersionDiff(ctx context.Context, args []string) error {
 // state, so every version in between stays. Production is untouched until someone
 // runs `version publish`.
 func runVersionRollback(ctx context.Context, args []string) error {
+	r := invocationFor(ctx)
 	positionals, flagArgs := splitFlagArgs(args)
-	fs := flag.NewFlagSet("version rollback", flag.ContinueOnError)
+	fs := r.flags("version rollback")
 	siteID, dir := siteTargetFlags(fs)
 	yes := fs.Bool("yes", false, "skip the confirmation prompt")
 	dryRun := fs.Bool("dry_run", false, "show what would change and stop")
@@ -184,13 +186,16 @@ func runVersionRollback(ctx context.Context, args []string) error {
 	if len(positionals) != 1 {
 		return fmt.Errorf("usage: creght version rollback <version_no>")
 	}
+	if r.embedded != nil && !*yes && !*dryRun {
+		return embeddedUnsupported("creght version rollback", "pass --yes to apply or --dry_run to preview")
+	}
 	version := positionals[0]
 
-	projectID, realSiteID, _, err := resolveSiteTarget(fs, *siteID, *dir, true)
+	projectID, realSiteID, _, err := r.resolveSiteTarget(fs, *siteID, *dir, true)
 	if err != nil {
 		return err
 	}
-	client, _, err := clientFromConfig()
+	client, _, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
@@ -211,22 +216,22 @@ func runVersionRollback(ctx context.Context, args []string) error {
 	changes, summary := rollbackPlan(target, live)
 
 	if len(changes) == 0 {
-		fmt.Printf("The live files already match v%s; nothing to do.\n", version)
+		fmt.Fprintf(r.out, "The live files already match v%s; nothing to do.\n", version)
 		return nil
 	}
 	for _, line := range summary {
-		fmt.Println(line)
+		fmt.Fprintln(r.out, line)
 	}
-	fmt.Printf("\n%d change(s) to roll the live files back to v%s.\n", len(changes), version)
+	fmt.Fprintf(r.out, "\n%d change(s) to roll the live files back to v%s.\n", len(changes), version)
 	if *dryRun {
 		return nil
 	}
 	if !*yes {
-		fmt.Print("Apply? This changes the preview site immediately (production is untouched). [y/N] ")
+		fmt.Fprint(r.out, "Apply? This changes the preview site immediately (production is untouched). [y/N] ")
 		var answer string
 		_, _ = fmt.Scanln(&answer)
 		if !strings.EqualFold(strings.TrimSpace(answer), "y") {
-			fmt.Println("Aborted.")
+			fmt.Fprintln(r.out, "Aborted.")
 			return nil
 		}
 	}
@@ -237,8 +242,8 @@ func runVersionRollback(ctx context.Context, args []string) error {
 		return err
 	}
 
-	fmt.Printf("Rolled the live files back to v%s.\n", version)
-	fmt.Println("Run `creght version create` to record this state as a version, and `creght version publish` to put it into production.")
+	fmt.Fprintf(r.out, "Rolled the live files back to v%s.\n", version)
+	fmt.Fprintln(r.out, "Run `creght version create` to record this state as a version, and `creght version publish` to put it into production.")
 	return nil
 }
 

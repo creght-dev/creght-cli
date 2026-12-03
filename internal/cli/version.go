@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"github.com/creght-dev/creght-cli/internal/creght"
-	"github.com/creght-dev/creght-cli/pkg/sitesync"
 	"io"
 	"os"
 	"strconv"
@@ -85,13 +84,17 @@ func siteTargetFlags(fs *flag.FlagSet) (siteID *string, dir *string) {
 // an explicit --site_id, otherwise discover .creght/state.json from --dir or its
 // parents. The workspace is optional, so these commands still work from
 // anywhere with an explicit --site_id.
-func resolveSiteTarget(fs *flag.FlagSet, siteID string, dir string, quiet bool) (projectID string, realSiteID string, root string, err error) {
-	root, resolvedSiteID, err := resolveSiteWorkspace(dir, siteID, !flagWasSet(fs, "dir"), false)
+func resolveSiteTarget(fs *flag.FlagSet, siteID, dir string, quiet bool) (string, string, string, error) {
+	return (&invocation{out: os.Stdout}).resolveSiteTarget(fs, siteID, dir, quiet)
+}
+
+func (r *invocation) resolveSiteTarget(fs *flag.FlagSet, siteID string, dir string, quiet bool) (projectID string, realSiteID string, root string, err error) {
+	root, resolvedSiteID, err := r.resolveSiteWorkspace(dir, siteID, !flagWasSet(fs, "dir"), false)
 	if err != nil {
 		return "", "", "", err
 	}
 	if !flagWasSet(fs, "dir") && !quiet {
-		printWorkspaceNotice(root)
+		r.printWorkspaceNotice(root)
 	}
 	projectID, realSiteID, err = parseSiteRef(resolvedSiteID)
 	if err != nil {
@@ -102,7 +105,8 @@ func resolveSiteTarget(fs *flag.FlagSet, siteID string, dir string, quiet bool) 
 }
 
 func runVersionCreate(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("version create", flag.ContinueOnError)
+	r := invocationFor(ctx)
+	fs := r.flags("version create")
 	siteID, dir := siteTargetFlags(fs)
 	note := fs.String("note", "", "version note")
 	tag := fs.String("tag", "", "label for the new version, unique within the site (e.g. v135)")
@@ -115,18 +119,18 @@ func runVersionCreate(ctx context.Context, args []string) error {
 		return fmt.Errorf("version create does not accept positional arguments; use --note=<note>")
 	}
 
-	projectID, realSiteID, root, err := resolveSiteTarget(fs, *siteID, *dir, *jsonOut)
+	projectID, realSiteID, root, err := r.resolveSiteTarget(fs, *siteID, *dir, *jsonOut)
 	if err != nil {
 		return err
 	}
 
-	client, _, err := clientFromConfig()
+	client, _, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
 
 	if !*allowDirty {
-		if err := requirePushedWorkspace(ctx, client, projectID, realSiteID, root); err != nil {
+		if err := r.requirePushedWorkspace(ctx, client, projectID, realSiteID, root); err != nil {
 			return err
 		}
 	}
@@ -140,22 +144,23 @@ func runVersionCreate(ctx context.Context, args []string) error {
 		result.Tag = strings.TrimSpace(*tag)
 	}
 	if *jsonOut {
-		return printJSON(result)
+		return r.printJSON(result)
 	}
 
-	fmt.Printf("Created %s of %s/%s\n", versionLabel(result.VersionNo, result.VersionID), projectID, realSiteID)
+	fmt.Fprintf(r.out, "Created %s of %s/%s\n", versionLabel(result.VersionNo, result.VersionID), projectID, realSiteID)
 	if strings.TrimSpace(*note) != "" {
-		fmt.Printf("note: %s\n", strings.TrimSpace(*note))
+		fmt.Fprintf(r.out, "note: %s\n", strings.TrimSpace(*note))
 	}
 	if result.Tag != "" {
-		fmt.Printf("tag: %s\n", result.Tag)
+		fmt.Fprintf(r.out, "tag: %s\n", result.Tag)
 	}
-	fmt.Printf("Not live yet; run creght version publish %s to serve it\n", publishSelector(result.VersionNo, result.VersionID))
+	fmt.Fprintf(r.out, "Not live yet; run creght version publish %s to serve it\n", publishSelector(result.VersionNo, result.VersionID))
 	return nil
 }
 
 func runVersionList(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("version list", flag.ContinueOnError)
+	r := invocationFor(ctx)
+	fs := r.flags("version list")
 	siteID, dir := siteTargetFlags(fs)
 	limit := fs.Int("limit", 0, "max versions to print (0 prints all returned)")
 	jsonOut := fs.Bool("json", false, "output the publish state as JSON")
@@ -166,25 +171,25 @@ func runVersionList(ctx context.Context, args []string) error {
 		return fmt.Errorf("version list does not accept positional arguments")
 	}
 
-	projectID, realSiteID, _, err := resolveSiteTarget(fs, *siteID, *dir, *jsonOut)
+	projectID, realSiteID, _, err := r.resolveSiteTarget(fs, *siteID, *dir, *jsonOut)
 	if err != nil {
 		return err
 	}
 
-	syncClient, cfg, err := syncClientFromConfig()
+	client, _, err := r.syncClient()
 	if err != nil {
 		return err
 	}
 
-	state, err := syncClient.Versions(ctx, sitesync.Site{ProjectID: projectID, SiteID: realSiteID})
+	state, err := client.GetSitePublishState(ctx, projectID, realSiteID)
 	if err != nil {
-		return withAuthHint(err, cfg)
+		return err
 	}
 	if *jsonOut {
-		return printJSON(state)
+		return r.printJSON(state)
 	}
 
-	printVersionList(os.Stdout, state, *limit)
+	printVersionList(r.out, state, *limit)
 	return nil
 }
 
@@ -256,8 +261,12 @@ func printVersionList(out io.Writer, state creght.SitePublishState, limit int) {
 }
 
 func runVersionPublish(ctx context.Context, args []string) error {
+	r := invocationFor(ctx)
+	if r.embedded != nil && !r.embedded.AllowPublish {
+		return embeddedUnsupported("creght version publish", "publishing is disabled by the host")
+	}
 	positionals, flagArgs := splitFlagArgs(args)
-	fs := flag.NewFlagSet("version publish", flag.ContinueOnError)
+	fs := r.flags("version publish")
 	siteID, dir := siteTargetFlags(fs)
 	note := fs.String("note", "", "publish note")
 	jsonOut := fs.Bool("json", false, "output the publish result as JSON")
@@ -278,12 +287,12 @@ func runVersionPublish(ctx context.Context, args []string) error {
 		return fmt.Errorf("version publish requires a version; pass <version_no> (see creght version list) or id:<version_id>")
 	}
 
-	projectID, realSiteID, _, err := resolveSiteTarget(fs, *siteID, *dir, *jsonOut)
+	projectID, realSiteID, _, err := r.resolveSiteTarget(fs, *siteID, *dir, *jsonOut)
 	if err != nil {
 		return err
 	}
 
-	client, _, err := clientFromConfig()
+	client, _, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
@@ -302,19 +311,19 @@ func runVersionPublish(ctx context.Context, args []string) error {
 		return err
 	}
 	if *jsonOut {
-		return printJSON(result)
+		return r.printJSON(result)
 	}
 
 	label := versionLabel(result.VersionNo, result.VersionID)
 	if !result.Changed {
-		fmt.Printf("%s was already live on %s/%s; refreshed its caches\n", label, projectID, realSiteID)
+		fmt.Fprintf(r.out, "%s was already live on %s/%s; refreshed its caches\n", label, projectID, realSiteID)
 	} else if len(result.Targets) > 0 {
-		fmt.Printf("Published %s of %s/%s to %s\n", label, projectID, realSiteID, strings.Join(result.Targets, ", "))
+		fmt.Fprintf(r.out, "Published %s of %s/%s to %s\n", label, projectID, realSiteID, strings.Join(result.Targets, ", "))
 	} else {
-		fmt.Printf("Published %s of %s/%s\n", label, projectID, realSiteID)
+		fmt.Fprintf(r.out, "Published %s of %s/%s\n", label, projectID, realSiteID)
 	}
 	if strings.TrimSpace(target.Note) != "" {
-		fmt.Printf("note: %s\n", strings.TrimSpace(target.Note))
+		fmt.Fprintf(r.out, "note: %s\n", strings.TrimSpace(target.Note))
 	}
 	return nil
 }
@@ -362,8 +371,12 @@ func trimVersionIDPrefix(selector string) (string, bool) {
 // requirePushedWorkspace refuses to snapshot while the local workspace still has
 // changes the site has never received. A version records the remote files, so
 // unpushed local work would silently be left out of it.
-func requirePushedWorkspace(ctx context.Context, client *creght.Client, projectID string, realSiteID string, dir string) error {
-	_, hasState, err := loadWorkspaceState(dir)
+func requirePushedWorkspace(ctx context.Context, client *creght.Client, projectID, siteID, dir string) error {
+	return invocationFor(ctx).requirePushedWorkspace(ctx, client, projectID, siteID, dir)
+}
+
+func (r *invocation) requirePushedWorkspace(ctx context.Context, client *creght.Client, projectID string, realSiteID string, dir string) error {
+	_, hasState, err := r.store.LoadWorkspaceState(dir)
 	if err != nil {
 		return err
 	}
@@ -372,7 +385,7 @@ func requirePushedWorkspace(ctx context.Context, client *creght.Client, projectI
 		return nil
 	}
 
-	syncer, err := NewSyncer(client, projectID, realSiteID, dir, currentAPIHost().Host, os.Stdout)
+	syncer, err := r.store.NewSyncer(client, projectID, realSiteID, dir, "", r.out)
 	if err != nil {
 		return err
 	}
@@ -388,10 +401,10 @@ func requirePushedWorkspace(ctx context.Context, client *creght.Client, projectI
 	}
 
 	for _, change := range changes {
-		fmt.Printf("%s %s\n", siteActionLabel(change.Action), change.Path)
+		fmt.Fprintf(r.out, "%s %s\n", siteActionLabel(change.Action), change.Path)
 	}
 	for _, conflict := range conflicts {
-		fmt.Printf("conflict %s %s: %s\n", conflict.Kind, conflict.Path, conflict.Reason)
+		fmt.Fprintf(r.out, "conflict %s %s: %s\n", conflict.Kind, conflict.Path, conflict.Reason)
 	}
 
 	return fmt.Errorf(

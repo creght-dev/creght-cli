@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"github.com/creght-dev/creght-cli/internal/creght"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -43,8 +42,8 @@ var snapshotKeptRootEntries = map[string]bool{".git": true, StateDirName: true}
 
 // refuseSnapshotWorkspace stops a command that would treat a snapshot directory
 // as an editable workspace.
-func RefuseSnapshotWorkspace(root string, command string) error {
-	state, hasState, err := LoadWorkspaceState(root)
+func (store Storage) RefuseSnapshotWorkspace(root string, command string) error {
+	state, hasState, err := store.LoadWorkspaceState(root)
 	if err != nil || !hasState || state.Snapshot == nil {
 		return err
 	}
@@ -78,13 +77,13 @@ type SnapshotResult struct {
 }
 
 // pullVersionSnapshot writes version versionNo of the site into root.
-func PullVersionSnapshot(ctx context.Context, client *creght.Client, projectID string, realSiteID string, root string, apiHost string, versionNo int64) (SnapshotResult, error) {
+func (store Storage) PullVersionSnapshot(ctx context.Context, client *creght.Client, projectID string, realSiteID string, root string, apiHost string, versionNo int64) (SnapshotResult, error) {
 	siteRef := projectID + "/" + realSiteID
-	root, err := filepath.Abs(root)
+	root, err := store.Abs(root)
 	if err != nil {
 		return SnapshotResult{}, fmt.Errorf("resolve dir: %w", err)
 	}
-	previous, err := checkSnapshotTarget(root)
+	previous, err := store.checkSnapshotTarget(root)
 	if err != nil {
 		return SnapshotResult{}, err
 	}
@@ -112,11 +111,11 @@ func PullVersionSnapshot(ctx context.Context, client *creght.Client, projectID s
 		return SnapshotResult{}, fmt.Errorf("version %d of %s has no files; check the number with creght version list --site_id=%s", versionNo, siteRef, siteRef)
 	}
 
-	deleted, err := writeSnapshotFiles(root, files)
+	deleted, err := store.writeSnapshotFiles(root, files)
 	if err != nil {
 		return SnapshotResult{}, err
 	}
-	if err := saveSnapshotState(root, siteRef, recordHost(previous.APIHost, apiHost), info); err != nil {
+	if err := store.saveSnapshotState(root, siteRef, recordHost(previous.APIHost, apiHost), info); err != nil {
 		return SnapshotResult{}, err
 	}
 
@@ -134,8 +133,8 @@ func PullVersionSnapshot(ctx context.Context, client *creght.Client, projectID s
 // checkSnapshotTarget accepts a missing or empty directory, or one that already
 // holds a snapshot. An editable workspace or a directory with unrelated files is
 // refused: a snapshot pull deletes whatever the version does not contain.
-func checkSnapshotTarget(root string) (WorkspaceState, error) {
-	state, hasState, err := LoadWorkspaceState(root)
+func (store Storage) checkSnapshotTarget(root string) (WorkspaceState, error) {
+	state, hasState, err := store.LoadWorkspaceState(root)
 	if err != nil {
 		return WorkspaceState{}, err
 	}
@@ -146,8 +145,8 @@ func checkSnapshotTarget(root string) (WorkspaceState, error) {
 		return state, nil
 	}
 
-	entries, err := os.ReadDir(root)
-	if os.IsNotExist(err) {
+	entries, err := store.ReadDir(root)
+	if isNotExist(err) {
 		return WorkspaceState{}, nil
 	}
 	if err != nil {
@@ -177,14 +176,14 @@ func snapshotFiles(list []creght.File) map[string]string {
 // writeSnapshotFiles makes root hold exactly files: stale files go first, so a
 // path that turned from a file into a directory (or back) can be written, then
 // every file of the version is written. It returns how many files it deleted.
-func writeSnapshotFiles(root string, files map[string]string) (int, error) {
-	if err := os.MkdirAll(root, 0o755); err != nil {
+func (store Storage) writeSnapshotFiles(root string, files map[string]string) (int, error) {
+	if err := store.MkdirAll(root, 0o755); err != nil {
 		return 0, fmt.Errorf("create dir: %w", err)
 	}
 
 	var stale []string
 	var dirs []string
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := store.walkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -214,7 +213,7 @@ func writeSnapshotFiles(root string, files map[string]string) (int, error) {
 		return 0, fmt.Errorf("scan %s: %w", root, err)
 	}
 	for _, path := range stale {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		if err := store.Remove(path); err != nil && !isNotExist(err) {
 			return 0, fmt.Errorf("delete %s: %w", path, err)
 		}
 	}
@@ -222,7 +221,7 @@ func writeSnapshotFiles(root string, files map[string]string) (int, error) {
 	sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
 	for _, dir := range dirs {
 		// Fails harmlessly on directories that still hold files.
-		_ = os.Remove(dir)
+		_ = store.Remove(dir)
 	}
 
 	paths := make([]string, 0, len(files))
@@ -231,21 +230,21 @@ func writeSnapshotFiles(root string, files map[string]string) (int, error) {
 	}
 	sort.Strings(paths)
 	for _, p := range paths {
-		localPath, err := RemotePathToLocal(root, p)
+		localPath, err := store.RemotePathToLocal(root, p)
 		if err != nil {
 			return 0, err
 		}
-		if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+		if err := store.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 			return 0, fmt.Errorf("create parent dir for %s: %w", p, err)
 		}
-		if err := os.WriteFile(localPath, []byte(files[p]), 0o644); err != nil {
+		if err := store.WriteFile(localPath, []byte(files[p]), 0o644); err != nil {
 			return 0, fmt.Errorf("write %s: %w", p, err)
 		}
 	}
 	return len(stale), nil
 }
 
-func saveSnapshotState(root string, siteRef string, apiHost string, info snapshotInfo) error {
+func (store Storage) saveSnapshotState(root string, siteRef string, apiHost string, info snapshotInfo) error {
 	state := WorkspaceState{
 		SiteID:    siteRef,
 		APIHost:   apiHost,
@@ -254,14 +253,14 @@ func saveSnapshotState(root string, siteRef string, apiHost string, info snapsho
 		Files:    map[string]StateEntry{},
 		Snapshot: &info,
 	}
-	if err := os.MkdirAll(filepath.Dir(StatePath(root)), 0o755); err != nil {
+	if err := store.MkdirAll(filepath.Dir(StatePath(root)), 0o755); err != nil {
 		return fmt.Errorf("create state dir: %w", err)
 	}
 	body, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
 	}
-	if err := os.WriteFile(StatePath(root), append(body, '\n'), 0o644); err != nil {
+	if err := store.WriteFile(StatePath(root), append(body, '\n'), 0o644); err != nil {
 		return fmt.Errorf("write state: %w", err)
 	}
 	return nil

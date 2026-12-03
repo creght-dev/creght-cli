@@ -892,6 +892,85 @@ Command meanings:
 - `update`: Update the CLI to the latest published release, or report versions with `--check`.
 - `version`: Print the installed CLI version. Subcommands manage site versions — immutable source snapshots: `version create` records one, `version list` shows them and which is live, `version publish` makes one live.
 
+## Embedding the CLI in Go
+
+Import `github.com/creght-dev/creght-cli/pkg/cli` to execute site commands in
+your process. Pass the arguments after the `creght` command name.
+
+```go
+import creghtcli "github.com/creght-dev/creght-cli/pkg/cli"
+
+code := creghtcli.Run(ctx, []string{"pull", "--site_id=project/site"}, creghtcli.Options{
+    APIHost: "https://creght.cn",
+    Token:   accessToken,
+    Dir:     "projects/my-site",
+    FS:      workspaceFS,
+    Stdin:   stdin,
+    Stdout:  stdout,
+    Stderr:  stderr,
+})
+```
+
+`Run(ctx context.Context, args []string, opts Options) (exitCode int)` returns
+`0` on success and `1` on error. Command errors go to `Stderr`. Nil output
+streams discard output, and nil `Stdin` is empty. The context applies to
+backend requests. Bind it to your filesystem adapter if its operations need
+the same cancellation signal.
+
+- `APIHost` is the deployment's absolute HTTP(S) URL. Supply the current user's
+  `Token` for that deployment. The token stays in memory for the invocation.
+  An empty token permits requests to public endpoints. A workspace stamped
+  with a different host is refused by commands that open it.
+- With `FS`, `Dir` is the working directory inside that filesystem. It defaults
+  to `.`. A leading slash in `Dir` or `--dir` means the filesystem root. Relative
+  `--dir` values resolve from `Dir`. With no `FS`, set `Dir` to an existing local
+  directory. The CLI opens it as both the working directory and the root of
+  the disk filesystem.
+- `Getenv func(string) string` supplies the command environment. Currently only
+  `CREGHT_WEB_HOST` is consulted, for editor links. Authentication always uses
+  the explicit options. Embedded HTTP requests use a direct connection and
+  refuse redirects.
+- `AllowPublish` enables production writes via `publish` and `version publish`.
+  Its zero value disables both. `push` writes the remote preview workspace.
+
+The filesystem covers site files, `.creghtignore`, state, base objects, and
+backups. Implement these methods using `io/fs` types.
+
+```go
+type FileSystem interface {
+    ReadFile(name string) ([]byte, error)
+    WriteFile(name string, data []byte, perm fs.FileMode) error
+    ReadDir(name string) ([]fs.DirEntry, error)
+    Stat(name string) (fs.FileInfo, error)
+    MkdirAll(name string, perm fs.FileMode) error
+    Remove(name string) error
+}
+```
+
+Paths are slash-separated and relative to the filesystem root, represented by
+`.`. Return errors matching `fs.ErrNotExist` for missing paths. `ReadDir` lists
+immediate children. `MkdirAll` succeeds for existing directories. `Remove`
+deletes one file or empty directory. A successful write must be visible to
+subsequent reads. Confine all operations and symlink resolution to the supplied
+filesystem root. Object stores can treat permission bits as advisory. Use a
+separate filesystem scope for each tenant. Runs can execute concurrently.
+Serialize edits and sync commands that share a workspace, including runs in
+different processes.
+
+| Available in embedded mode | Behavior |
+| --- | --- |
+| `pull`, `push`, `diff`, `status`, `resolve`, `cat`, `rm` | Whole-workspace and single-file operations where supported. `status` shows the same plan as `diff`, including `--json`. `pull --version_no` can open a read-only snapshot. |
+| `url`, `preview` | Print addresses. `--open` is unavailable. |
+| `project list`, `whoami` | Project discovery and token identity. |
+| `version`, `version list`, `version create`, `version cat`, `version diff`, `version rollback` | Read history, snapshot the site's source or restore the preview workspace. Rollback requires `--yes` to apply or `--dry_run` to preview. |
+| `publish`, `version publish` | Available with `AllowPublish: true`. Top-level `publish` takes an explicit `--site_id`. |
+
+Other commands, including login, logout, config, update, project creation,
+package import/export and the platform data commands, return `云端不支持`
+(unsupported in embedded mode). The embedded CLI uses the supplied credentials
+and streams without accessing the desktop config, opening a browser, prompting
+for input or spawning a subprocess.
+
 ## Release
 
 GitHub Releases are created by GitHub Actions when a tag matching `v*` is pushed.

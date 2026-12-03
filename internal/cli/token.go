@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"os"
 	"strings"
@@ -27,6 +26,7 @@ const (
 	// tokenSourceCommand: CREGHT_TOKEN_COMMAND supplies the token, fetched on
 	// the first request; Config.Token stays empty.
 	tokenSourceCommand
+	tokenSourceEmbedded
 )
 
 func envToken() (string, bool) {
@@ -60,6 +60,8 @@ func describeToken(cfg Config) string {
 		return tokenEnvVar + " environment variable"
 	case tokenSourceSaved:
 		return "saved login (creght login)"
+	case tokenSourceEmbedded:
+		return "host program"
 	default:
 		return "none (run creght login)"
 	}
@@ -83,6 +85,8 @@ func authHint(cfg Config) string {
 			tokenEnvVar, host, tokenEnvVar, tokenEnvVar)
 	case tokenSourceSaved:
 		return fmt.Sprintf("The saved login for %s is no longer valid; run creght login.", host)
+	case tokenSourceEmbedded:
+		return fmt.Sprintf("The host program must supply a valid access token for %s.", host)
 	default:
 		return fmt.Sprintf("Not logged in to %s; run creght login, or set %s.", host, tokenEnvVar)
 	}
@@ -108,7 +112,8 @@ func refuseEnvToken(command string) error {
 }
 
 func runWhoami(ctx context.Context, args []string) error {
-	fs := flag.NewFlagSet("whoami", flag.ContinueOnError)
+	r := invocationFor(ctx)
+	fs := r.flags("whoami")
 	jsonOut := fs.Bool("json", false, "print as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -117,7 +122,7 @@ func runWhoami(ctx context.Context, args []string) error {
 		return fmt.Errorf("whoami does not accept positional arguments")
 	}
 
-	client, cfg, err := clientFromConfig()
+	client, cfg, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
@@ -140,14 +145,14 @@ func runWhoami(ctx context.Context, args []string) error {
 		if cfg.TokenSource != tokenSourceNone {
 			out["user"] = profile
 		}
-		if err := printJSON(out); err != nil {
+		if err := r.printJSON(out); err != nil {
 			return err
 		}
 	} else {
-		fmt.Printf("API host:  %s\n", host)
-		fmt.Printf("Token:     %s\n", describeToken(cfg))
+		fmt.Fprintf(r.out, "API host:  %s\n", host)
+		fmt.Fprintf(r.out, "Token:     %s\n", describeToken(cfg))
 		if cfg.TokenSource != tokenSourceNone {
-			fmt.Printf("User:      %s\n", describeProfile(profile))
+			fmt.Fprintf(r.out, "User:      %s\n", describeProfile(profile))
 		}
 	}
 
@@ -166,6 +171,8 @@ func tokenSourceKey(s tokenSource) string {
 		return "env"
 	case tokenSourceSaved:
 		return "saved"
+	case tokenSourceEmbedded:
+		return "embedded"
 	default:
 		return "none"
 	}

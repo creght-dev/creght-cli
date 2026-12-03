@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 )
@@ -36,4 +37,14 @@ func recordHost(recorded string, apiHost string) string {
 		return host
 	}
 	return CanonicalAPIHost(apiHost)
+}
+
+// SyncAPIHost validates and normalizes a host used by the sync engine.
+func SyncAPIHost(raw string) (string, error) {
+	host := CanonicalAPIHost(raw)
+	u, err := url.Parse(host)
+	if host == "" || err != nil || u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("sitesync: invalid Host %q: want an absolute URL such as https://creght.cn", raw)
+	}
+	return host, nil
 }

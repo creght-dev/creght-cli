@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"github.com/creght-dev/creght-cli/internal/creght"
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -22,9 +21,9 @@ type creghtIgnore struct {
 	rules []creghtIgnoreRule
 }
 
-func LoadCreghtIgnore(root string) (*creghtIgnore, error) {
-	body, err := os.ReadFile(filepath.Join(root, CreghtIgnoreFileName))
-	if os.IsNotExist(err) {
+func (store Storage) LoadCreghtIgnore(root string) (*creghtIgnore, error) {
+	body, err := store.ReadFile(filepath.Join(root, CreghtIgnoreFileName))
+	if isNotExist(err) {
 		return &creghtIgnore{}, nil
 	}
 	if err != nil {
@@ -180,8 +179,8 @@ func FilterIgnoredState(ignore *creghtIgnore, files map[string]StateEntry) map[s
 	return filtered
 }
 
-func RemoteFileSnapshotForWorkspace(root string, files []creght.File) (map[string]SnapshotEntry, error) {
-	ignore, err := LoadCreghtIgnore(root)
+func (store Storage) RemoteFileSnapshotForWorkspace(root string, files []creght.File) (map[string]SnapshotEntry, error) {
+	ignore, err := store.LoadCreghtIgnore(root)
 	if err != nil {
 		return nil, err
 	}

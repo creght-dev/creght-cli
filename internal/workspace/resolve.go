@@ -2,15 +2,14 @@ package workspace
 
 import (
 	"fmt"
-	"os"
 )
 
 // ConflictedFiles lists the site paths of workspace files that still hold
 // conflict markers left by a pull.
-func ConflictedFiles(root string) ([]string, error) {
+func (store Storage) ConflictedFiles(root string) ([]string, error) {
 	var found []string
-	err := WalkWorkspaceFiles(root, func(path string) error {
-		body, err := os.ReadFile(path)
+	err := store.WalkWorkspaceFiles(root, func(path string) error {
+		body, err := store.ReadFile(path)
 		if err != nil {
 			return err
 		}
@@ -33,12 +32,12 @@ func ConflictedFiles(root string) ([]string, error) {
 // ResolveFile rewrites one file's conflict blocks keeping the local side
 // (keepLocal) or the remote side, and returns how many blocks it resolved.
 // Purely local; a later push uploads the result.
-func ResolveFile(root string, remotePath string, keepLocal bool) (int, error) {
-	localPath, err := RemotePathToLocal(root, remotePath)
+func (store Storage) ResolveFile(root string, remotePath string, keepLocal bool) (int, error) {
+	localPath, err := store.RemotePathToLocal(root, remotePath)
 	if err != nil {
 		return 0, err
 	}
-	body, err := os.ReadFile(localPath)
+	body, err := store.ReadFile(localPath)
 	if err != nil {
 		return 0, fmt.Errorf("read %s: %w", remotePath, err)
 	}
@@ -46,7 +45,7 @@ func ResolveFile(root string, remotePath string, keepLocal bool) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", remotePath, err)
 	}
-	if err := os.WriteFile(localPath, []byte(resolved), 0o644); err != nil {
+	if err := store.WriteFile(localPath, []byte(resolved), 0o644); err != nil {
 		return 0, fmt.Errorf("write %s: %w", remotePath, err)
 	}
 	return count, nil

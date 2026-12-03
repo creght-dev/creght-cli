@@ -24,6 +24,21 @@ func RemotePathToLocal(root string, remotePath string) (string, error) {
 	return filepath.Join(root, clean), nil
 }
 
+func (store Storage) RemotePathToLocal(root, remotePath string) (string, error) {
+	if store.FS == nil {
+		return RemotePathToLocal(root, remotePath)
+	}
+	rel, err := LocalPath(strings.TrimPrefix(strings.TrimSpace(remotePath), "/"))
+	if err != nil || rel == "." {
+		return "", fmt.Errorf("unsafe remote path: %q", remotePath)
+	}
+	first, _, _ := strings.Cut(filepath.ToSlash(rel), "/")
+	if strings.EqualFold(first, StateDirName) || strings.EqualFold(first, ".git") {
+		return "", fmt.Errorf("remote path uses a reserved workspace directory: %q", remotePath)
+	}
+	return filepath.Join(root, rel), nil
+}
+
 func LocalPathToRemote(root string, localPath string) (string, error) {
 	rel, err := filepath.Rel(root, localPath)
 	if err != nil {
@@ -48,18 +63,18 @@ func IsPathInside(root string, path string) bool {
 // with the local path. Local paths mirror remote site paths exactly
 // (page/Index.tsx <-> /page/Index.tsx, backend/func/booking.ts <->
 // /backend/func/booking.ts).
-func WalkWorkspaceFiles(root string, fn func(localPath string) error) error {
-	if _, err := os.Stat(root); os.IsNotExist(err) {
+func (store Storage) WalkWorkspaceFiles(root string, fn func(localPath string) error) error {
+	if _, err := store.Stat(root); isNotExist(err) {
 		return nil
 	}
-	ignore, err := LoadCreghtIgnore(root)
+	ignore, err := store.LoadCreghtIgnore(root)
 	if err != nil {
 		return err
 	}
-	if err := rejectLegacyFrontendLayout(root, ignore); err != nil {
+	if err := store.rejectLegacyFrontendLayout(root, ignore); err != nil {
 		return err
 	}
-	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	return store.walkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -86,9 +101,9 @@ func WalkWorkspaceFiles(root string, fn func(localPath string) error) error {
 // rejectLegacyFrontendLayout errors on workspaces pulled by older CLI versions
 // that nested site files under frontend/; syncing those paths as-is would
 // create bogus remote /frontend/* files and delete the real remote files.
-func rejectLegacyFrontendLayout(root string, ignore *creghtIgnore) error {
+func (store Storage) rejectLegacyFrontendLayout(root string, ignore *creghtIgnore) error {
 	frontendRoot := filepath.Join(root, "frontend")
-	info, err := os.Stat(frontendRoot)
+	info, err := store.Stat(frontendRoot)
 	if err != nil || !info.IsDir() {
 		return nil
 	}
@@ -98,7 +113,7 @@ func rejectLegacyFrontendLayout(root string, ignore *creghtIgnore) error {
 
 	hasSyncableFile := false
 	hasFile := false
-	err = filepath.WalkDir(frontendRoot, func(path string, d os.DirEntry, err error) error {
+	err = store.walkDir(frontendRoot, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -131,11 +146,11 @@ func rejectLegacyFrontendLayout(root string, ignore *creghtIgnore) error {
 	return nil
 }
 
-func WriteRemoteFilesToWorkspace(root string, files []creght.File) error {
-	if err := os.MkdirAll(root, 0o755); err != nil {
+func (store Storage) WriteRemoteFilesToWorkspace(root string, files []creght.File) error {
+	if err := store.MkdirAll(root, 0o755); err != nil {
 		return fmt.Errorf("create dir: %w", err)
 	}
-	ignore, err := LoadCreghtIgnore(root)
+	ignore, err := store.LoadCreghtIgnore(root)
 	if err != nil {
 		return err
 	}
@@ -145,17 +160,17 @@ func WriteRemoteFilesToWorkspace(root string, files []creght.File) error {
 			continue
 		}
 
-		localPath, err := RemotePathToLocal(root, file.Path)
+		localPath, err := store.RemotePathToLocal(root, file.Path)
 		if err != nil {
 			return err
 		}
 
-		err = os.MkdirAll(filepath.Dir(localPath), 0o755)
+		err = store.MkdirAll(filepath.Dir(localPath), 0o755)
 		if err != nil {
 			return fmt.Errorf("create parent dir for %s: %w", file.Path, err)
 		}
 
-		err = os.WriteFile(localPath, []byte(file.Body), 0o644)
+		err = store.WriteFile(localPath, []byte(file.Body), 0o644)
 		if err != nil {
 			return fmt.Errorf("write %s: %w", file.Path, err)
 		}
@@ -168,8 +183,8 @@ func WriteRemoteFilesToWorkspace(root string, files []creght.File) error {
 // 这份文件会被 push 进站点，站点又会被复制成模板或别的项目，所以内容里不能写这个站点
 // 特有的信息（project / site ID、编辑器地址）——复制过去就指错了站，而远端已有文件时
 // 不会再生成新的去纠正它。站点身份由 .creght/state.json 记录。
-func EnsurePulledAgentsFile(root string, files []creght.File) (bool, error) {
-	ignore, err := LoadCreghtIgnore(root)
+func (store Storage) EnsurePulledAgentsFile(root string, files []creght.File) (bool, error) {
+	ignore, err := store.LoadCreghtIgnore(root)
 	if err != nil {
 		return false, err
 	}
@@ -185,18 +200,18 @@ func EnsurePulledAgentsFile(root string, files []creght.File) (bool, error) {
 		}
 	}
 
-	localPath, err := RemotePathToLocal(root, "/AGENTS.md")
+	localPath, err := store.RemotePathToLocal(root, "/AGENTS.md")
 	if err != nil {
 		return false, err
 	}
-	if _, err := os.Stat(localPath); err == nil {
+	if _, err := store.Stat(localPath); err == nil {
 		return false, nil
-	} else if !os.IsNotExist(err) {
+	} else if !isNotExist(err) {
 		return false, fmt.Errorf("check AGENTS.md: %w", err)
 	}
 
 	body := pulledAgentsFileBody()
-	if err := os.WriteFile(localPath, []byte(body), 0o644); err != nil {
+	if err := store.WriteFile(localPath, []byte(body), 0o644); err != nil {
 		return false, fmt.Errorf("write AGENTS.md: %w", err)
 	}
 
@@ -249,24 +264,24 @@ creght resolve <path> --ours|--theirs (or edit by hand) before pushing.
 // writeBackupFiles copies path->body contents into a fresh directory under
 // .creght/backup/, mirroring the workspace layout, and returns that directory.
 // label distinguishes what was backed up (e.g. "local", "remote").
-func WriteBackupFiles(root string, label string, files map[string]string) (string, error) {
+func (store Storage) WriteBackupFiles(root string, label string, files map[string]string) (string, error) {
 	backupRoot := filepath.Join(root, StateDirName, "backup")
-	if err := os.MkdirAll(backupRoot, 0o755); err != nil {
+	if err := store.MkdirAll(backupRoot, 0o755); err != nil {
 		return "", fmt.Errorf("create backup dir: %w", err)
 	}
-	dir, err := os.MkdirTemp(backupRoot, time.Now().Format("20060102-150405")+"-"+label+"-")
+	dir, err := store.mkdirTemp(backupRoot, time.Now().Format("20060102-150405")+"-"+label+"-")
 	if err != nil {
 		return "", fmt.Errorf("create backup dir: %w", err)
 	}
 	for path, body := range files {
-		localPath, err := RemotePathToLocal(dir, path)
+		localPath, err := store.RemotePathToLocal(dir, path)
 		if err != nil {
 			return "", err
 		}
-		if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
+		if err := store.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 			return "", fmt.Errorf("create backup parent dir for %s: %w", path, err)
 		}
-		if err := os.WriteFile(localPath, []byte(body), 0o644); err != nil {
+		if err := store.WriteFile(localPath, []byte(body), 0o644); err != nil {
 			return "", fmt.Errorf("write backup %s: %w", path, err)
 		}
 	}
@@ -276,7 +291,7 @@ func WriteBackupFiles(root string, label string, files map[string]string) (strin
 // backupOverwrittenLocalFiles backs up local files that are about to be
 // overwritten by incoming content and whose current content diverged from the
 // recorded base (uncommitted local work). Returns "" when nothing needed it.
-func BackupOverwrittenLocalFiles(root string, state WorkspaceState, hasState bool, localFiles map[string]SnapshotEntry, incoming map[string]string) (string, error) {
+func (store Storage) BackupOverwrittenLocalFiles(root string, state WorkspaceState, hasState bool, localFiles map[string]SnapshotEntry, incoming map[string]string) (string, error) {
 	toBackup := map[string]string{}
 	for path, newBody := range incoming {
 		local, ok := localFiles[path]
@@ -293,7 +308,7 @@ func BackupOverwrittenLocalFiles(root string, state WorkspaceState, hasState boo
 	if len(toBackup) == 0 {
 		return "", nil
 	}
-	return WriteBackupFiles(root, "local", toBackup)
+	return store.WriteBackupFiles(root, "local", toBackup)
 }
 
 func ShouldSkipLocalPath(root string, path string) bool {

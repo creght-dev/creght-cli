@@ -12,11 +12,13 @@ import (
 	"github.com/spf13/viper"
 )
 
+var desktopViper = viper.New()
+
 func init() {
-	viper.SetDefault("api_host", defaultAPIHostValue)
-	viper.SetDefault("web_host", "")
-	_ = viper.BindEnv("api_host", "CREGHT_API_HOST")
-	_ = viper.BindEnv("web_host", "CREGHT_WEB_HOST")
+	desktopViper.SetDefault("api_host", defaultAPIHostValue)
+	desktopViper.SetDefault("web_host", "")
+	_ = desktopViper.BindEnv("api_host", "CREGHT_API_HOST")
+	_ = desktopViper.BindEnv("web_host", "CREGHT_WEB_HOST")
 }
 
 func Run(ctx context.Context, args []string) error {
@@ -69,7 +71,20 @@ func newRootCommand(ctx context.Context, rawArgs []string) *cobra.Command {
 		Short:         "Local bridge for Creght site code",
 		SilenceUsage:  true,
 		SilenceErrors: true,
-		Long: fmt.Sprintf(`Local bridge for Creght site code: pull a site into a workspace, edit, diff, push, preview, publish.
+
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if showVersion {
+				fmt.Fprintln(cmd.OutOrStdout(), version)
+				return nil
+			}
+			return cmd.Help()
+		},
+	}
+	run := invocationFor(ctx)
+	if run.embedded != nil {
+		root.Long = "Creght site commands in embedded mode. API host: " + run.embedded.APIHost
+	} else {
+		root.Long = fmt.Sprintf(`Local bridge for Creght site code: pull a site into a workspace, edit, diff, push, preview, publish.
 
 %s
 %s
@@ -91,15 +106,9 @@ while it is set; creght whoami shows which token is in use.
 CREGHT_TOKEN_COMMAND=<command line> outranks both: once the host is settled the
 CLI runs that command, split like a shell would but without one, with
 --host <host> appended, and uses its stdout as the token. It runs once per host
-per invocation; a non-zero exit fails the command with its stderr.`, helpAPIHostBlock(), helpTokenLine(), helpConfigPath()),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if showVersion {
-				fmt.Fprintln(cmd.OutOrStdout(), version)
-				return nil
-			}
-			return cmd.Help()
-		},
+per invocation; a non-zero exit fails the command with its stderr.`, helpAPIHostBlock(), helpTokenLine(), helpConfigPath())
 	}
+
 	root.PersistentFlags().BoolVarP(&showVersion, "version", "v", false, "Print the installed CLI version.")
 
 	root.AddCommand(loginCommand(ctx, rawArgs))
@@ -357,6 +366,10 @@ the workspace copy. Inside a pulled workspace, --site_id is optional.`),
 	}))
 	root.AddCommand(versionCommand(ctx, rawArgs))
 
+	if run.embedded != nil {
+		root.AddCommand(siteFileCommand(ctx, rawArgs, "status", "Show the changes that push would make.", runDiff))
+		configureEmbeddedCommands(root, run)
+	}
 	return root
 }
 
@@ -386,7 +399,15 @@ Inside a pulled workspace --site_id is optional; these commands discover
 			fmt.Fprintln(cmd.OutOrStdout(), version)
 		},
 	}
-	cmd.AddCommand(legacyCommandPass(ctx, rawArgs, []string{"version"}, "create", "Snapshot the remote site source into a new version, without publishing it.", runVersion, addVersionCreateFlags,
+	subcommand := func(use, short string, run func(context.Context, []string) error, flags func(*pflag.FlagSet), opts ...cmdOpt) *cobra.Command {
+		if invocationFor(ctx).embedded != nil {
+			name, _, _ := strings.Cut(use, " ")
+			return legacyCommand(ctx, rawArgs, []string{"version", name}, use, short, run, flags, opts...)
+		}
+		return legacyCommandPass(ctx, rawArgs, []string{"version"}, use, short, runVersion, flags, opts...)
+	}
+
+	cmd.AddCommand(subcommand("create", "Snapshot the remote site source into a new version, without publishing it.", runVersionCreate, addVersionCreateFlags,
 		withLong(`Snapshot the site's current remote source files into a new immutable version
 and leave the live site untouched. This is the "commit" step: run it whenever a
 piece of work is finished, then publish the version when you want it served.
@@ -409,7 +430,7 @@ version list shows it in the TAG column (and as "tag" in --json).`),
   creght version create --note="Release" --tag=v135
   creght version create --note="Checkpoint" --allow-dirty
   creght version create --site_id=<pid>/<sid> --note="Add pricing page"`)))
-	cmd.AddCommand(legacyCommandPass(ctx, rawArgs, []string{"version"}, "list", "List site versions, newest first, and show which one is live.", runVersion, addVersionListFlags,
+	cmd.AddCommand(subcommand("list", "List site versions, newest first, and show which one is live.", runVersionList, addVersionListFlags,
 		withLong(`List the site's recent versions, newest first. A * marks the version the live
 site currently serves; the footer names the hostnames serving it and any domain
 pinned to a different version.
@@ -431,7 +452,7 @@ and --json carries "read_only": true. Pull a version from it with creght pull
   creght version list --limit=10
   creght version list --json
   creght version list --site_id=<pid>/<sid> --json`)))
-	cmd.AddCommand(legacyCommandPass(ctx, rawArgs, []string{"version"}, "publish <version_no>", "Make an existing site version the live one.", runVersion, addVersionPublishFlags,
+	cmd.AddCommand(subcommand("publish <version_no>", "Make an existing site version the live one.", runVersionPublish, addVersionPublishFlags,
 		withLong(`Point the live site at an existing version, forward to a newer one or back to
 an older one. Every domain follows it except domains pinned to a specific
 version.
@@ -455,7 +476,7 @@ To snapshot the current source and publish it in one step, use creght publish.`)
 		withExample(`  creght version publish 12
   creght version publish 12 --note="Roll back nav change"
   creght version publish id:456`)))
-	cmd.AddCommand(legacyCommandPass(ctx, rawArgs, []string{"version"}, "cat <version_no> <path>", "Print a site file as it was at a version.", runVersion, addSiteTargetFlags,
+	cmd.AddCommand(subcommand("cat <version_no> <path>", "Print a site file as it was at a version.", runVersionCat, addSiteTargetFlags,
 		withLong(`Print one file's content as of a version, to stdout.
 
 The live files carry no history of their own, so this is the only way to see what
@@ -463,7 +484,7 @@ a file used to contain. creght cat reads the current file; this reads a past one
 		withExample(`  creght version cat 190 page/Price.tsx
   creght version cat 190 page/Price.tsx > page/Price.tsx   # take it back`)))
 
-	cmd.AddCommand(legacyCommandPass(ctx, rawArgs, []string{"version"}, "diff <version_no> [<version_no>]", "Compare two versions, or one version against the live files.", runVersion, addVersionDiffFlags,
+	cmd.AddCommand(subcommand("diff <version_no> [<version_no>]", "Compare two versions, or one version against the live files.", runVersionDiff, addVersionDiffFlags,
 		withLong(`List the files that differ between two versions.
 
 With one version, compares it against the live files — which answers "what has
@@ -473,7 +494,7 @@ Use creght version cat to read either side of a change.`),
 		withExample(`  creght version diff 190
   creght version diff 190 195`)))
 
-	cmd.AddCommand(legacyCommandPass(ctx, rawArgs, []string{"version"}, "rollback <version_no>", "Put the live site files back to an earlier version.", runVersion, addVersionRollbackFlags,
+	cmd.AddCommand(subcommand("rollback <version_no>", "Put the live site files back to an earlier version.", runVersionRollback, addVersionRollbackFlags,
 		withLong(`Restore the live site files to an earlier version: files whose content changed
 are reverted, files added since are deleted, and files deleted since are restored.
 
@@ -549,6 +570,13 @@ func legacyCommandPass(ctx context.Context, rawArgs []string, passAfterPath []st
 		Use:   use,
 		Short: short,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if invocation := invocationFor(ctx); invocation.embedded != nil {
+				var flags []string
+				cmd.Flags().Visit(func(f *pflag.Flag) {
+					flags = append(flags, "--"+f.Name+"="+f.Value.String())
+				})
+				return run(ctx, append(flags, args...))
+			}
 			return run(ctx, originalArgsAfter(rawArgs, passAfterPath))
 		},
 	}
@@ -626,6 +654,9 @@ func projectCommand(ctx context.Context, rawArgs []string) *cobra.Command {
 		Use:   "project",
 		Short: "List and manage projects.",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if invocationFor(ctx).embedded != nil {
+				return runProjectList(ctx, args)
+			}
 			return runProject(ctx, originalArgsAfter(rawArgs, []string{"project"}))
 		},
 	}
@@ -700,7 +731,7 @@ func siteFileCommand(ctx context.Context, rawArgs []string, name string, short s
 			flags.Bool("force", false, "Overwrite remote with the local workspace snapshot.")
 			flags.Bool("skip-conflicts", false, "Push non-conflicting files and keep conflicted ones for a later pull.")
 		}
-		if name == "diff" {
+		if name == "diff" || name == "status" {
 			flags.Bool("delete", false, "Show remote deletions for files/functions removed locally.")
 			flags.Bool("json", false, "Output the change plan as machine-readable JSON.")
 		}
