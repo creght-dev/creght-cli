@@ -84,6 +84,14 @@ func (store Storage) conflictJSONDetails(root string, planCtx syncPlanContext, r
 		remoteEntry, remoteOK := remote[c.Path]
 		if baseOK && localOK && remoteOK && !HasConflictMarkers(local.Body) {
 			if baseText, ok := store.ReadBaseObject(root, base.Hash); ok {
+				local, err := store.LoadLocalBody(local)
+				if err != nil {
+					return err
+				}
+				if HasConflictMarkers(local.Body) {
+					results[i] = detail
+					return nil
+				}
 				detail.baseToLocalDiff = UnifiedLineDiff("base:"+c.Path, "local:"+c.Path, baseText, local.Body)
 				detail.baseToRemoteDiff = UnifiedLineDiff("base:"+c.Path, "remote:"+c.Path, baseText, remoteEntry.Body)
 				_, clean := Merge3(baseText, local.Body, remoteEntry.Body)

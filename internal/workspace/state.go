@@ -41,6 +41,10 @@ type SnapshotEntry struct {
 	Hash     string
 	Body     string
 	Readonly bool
+
+	// localPath is set only when an injected FS supplied the hash and the
+	// content has yet to be read.
+	localPath string
 }
 
 type syncPlan struct {
@@ -105,6 +109,13 @@ func (store Storage) writeBaseObjects(root string, files map[string]SnapshotEntr
 			return fmt.Errorf("check base object %s for %s: %w", hash, group[0].Path, err)
 		}
 		for _, file := range group {
+			if file.localPath != "" {
+				var err error
+				file, err = store.LoadLocalBody(file)
+				if err != nil {
+					return err
+				}
+			}
 			body := []byte(file.Body)
 			if actual, err := QetagHash(body); err != nil || actual != hash {
 				continue
@@ -346,43 +357,6 @@ func RemoteFileSnapshot(files []creght.File) map[string]SnapshotEntry {
 		}
 	}
 	return out
-}
-
-func (store Storage) LocalFileSnapshot(root string) (map[string]SnapshotEntry, error) {
-	paths, err := store.workspaceFilePaths(root)
-	if err != nil {
-		return nil, err
-	}
-	entries := make([]SnapshotEntry, len(paths))
-	err = forFiles(store, paths, func(store Storage, i int, path string) error {
-		body, err := store.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", path, err)
-		}
-		if !IsUTF8FileBody(body) {
-			return nil
-		}
-		remotePath, err := LocalPathToRemote(root, path)
-		if err != nil {
-			return err
-		}
-		hash, err := QetagHash(body)
-		if err != nil {
-			return fmt.Errorf("hash %s: %w", path, err)
-		}
-		entries[i] = SnapshotEntry{Path: remotePath, Hash: hash, Body: string(body)}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]SnapshotEntry, len(entries))
-	for _, entry := range entries {
-		if entry.Path != "" {
-			out[entry.Path] = entry
-		}
-	}
-	return out, nil
 }
 
 func BuildSyncPlan(state WorkspaceState, hasState bool, localFiles map[string]SnapshotEntry, remoteFiles map[string]SnapshotEntry, allowDelete bool) syncPlan {

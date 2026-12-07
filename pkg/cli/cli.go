@@ -16,6 +16,24 @@ import (
 // Options.FileConcurrency to 1 if the implementation requires serial calls.
 type FileSystem = workspace.FileSystem
 
+// ContentHasher is an optional interface implemented by a FileSystem. The
+// name uses the same root-relative slash paths as FileSystem. ContentHash
+// returns the HashBytes value for the current file version, with ok=true only
+// if the bytes are known to be valid UTF-8. Return ok=false to fall back to
+// ReadFile. An error aborts the command. Calls follow Options.FileConcurrency
+// and may run concurrently.
+type ContentHasher = workspace.ContentHasher
+
+// HashBytes returns the Creght content hash in the same format as site file
+// hashes. It uses Qiniu ETag with 4 MiB blocks. For one block, prefix the SHA-1
+// digest with 0x16. For more than 4 MiB, prefix the SHA-1 of the concatenated
+// block digests with 0x96. Encode the bytes with padded URL-safe base64. For empty
+// input the existing CLI value is "Fg==". The hash covers the exact bytes,
+// including any newline at the end of the file.
+func HashBytes(body []byte) (string, error) {
+	return workspace.QetagHash(body)
+}
+
 // Options supplies the credentials, streams and workspace for one invocation.
 type Options struct {
 	// APIHost is the deployment's absolute HTTP(S) URL. Workspace metadata

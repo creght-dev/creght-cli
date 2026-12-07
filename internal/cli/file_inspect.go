@@ -119,11 +119,10 @@ func runCat(ctx context.Context, args []string) error {
 
 	switch *ref {
 	case "local":
-		localFiles, err := r.store.LocalFileSnapshot(*dir)
+		entry, ok, err := r.store.LocalFileEntry(*dir, remotePath, false)
 		if err != nil {
 			return err
 		}
-		entry, ok := localFiles[remotePath]
 		if !ok {
 			return fmt.Errorf("local file not found: %s", remotePath)
 		}
@@ -182,14 +181,11 @@ func diffOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 		remoteBody = file.Body
 	}
 
-	localFiles, err := r.store.LocalFileSnapshot(dir)
+	local, _, err := r.store.LocalFileEntry(dir, remotePath, false)
 	if err != nil {
 		return err
 	}
-	localBody := ""
-	if entry, ok := localFiles[remotePath]; ok {
-		localBody = entry.Body
-	}
+	localBody := local.Body
 
 	if remoteBody == localBody {
 		fmt.Fprintf(r.out, "no changes: %s\n", remotePath)
@@ -236,12 +232,11 @@ func pullOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 	if err != nil {
 		return err
 	}
-	localFiles, err := r.store.LocalFileSnapshot(dir)
+	local, localOK, err := r.store.LocalFileEntry(dir, remotePath, true)
 	if err != nil {
 		return err
 	}
 	base, baseOK := state.Files[remotePath]
-	local, localOK := localFiles[remotePath]
 
 	writeEntry := remoteEntry
 	conflicted := false
@@ -251,8 +246,12 @@ func pullOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 		}
 		if local.Hash != base.Hash {
 			// Changed both locally and remotely: merge against the base.
+			local, err = r.store.LoadLocalBody(local)
+			if err != nil {
+				return err
+			}
 			if hasConflictMarkers(local.Body) {
-				return fmt.Errorf("%s contains unresolved conflict markers; edit the file or run creght resolve", remotePath)
+				return singleFileMarkerError(remotePath)
 			}
 			baseText, ok := r.store.ReadBaseObject(dir, base.Hash)
 			if !ok {
@@ -264,12 +263,15 @@ func pullOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 		}
 	}
 
-	if localOK && local.Body != writeEntry.Body && (!baseOK || base.Hash != local.Hash) {
-		backupDir, err := r.store.WriteBackupFiles(dir, "local", map[string]string{remotePath: local.Body})
+	if localOK {
+		backupDir, err := r.store.BackupOverwrittenLocalFiles(dir, state, hasState,
+			map[string]snapshotEntry{remotePath: local}, map[string]string{remotePath: writeEntry.Body})
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(r.out, "Backed up local file to %s\n", backupDir)
+		if backupDir != "" {
+			fmt.Fprintf(r.out, "Backed up local file to %s\n", backupDir)
+		}
 	}
 
 	if err := r.store.WritePulledFile(dir, writeEntry); err != nil {
@@ -319,16 +321,15 @@ func pushOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 		return fmt.Errorf("workspace state belongs to %s, not %s", state.SiteID, siteRef)
 	}
 
-	localFiles, err := r.store.LocalFileSnapshot(dir)
+	local, ok, err := r.store.LocalFileEntry(dir, remotePath, true)
 	if err != nil {
 		return err
 	}
-	local, ok := localFiles[remotePath]
 	if !ok {
 		return fmt.Errorf("local file not found: %s (to delete remote files, use creght push --delete)", remotePath)
 	}
 	if !force && hasConflictMarkers(local.Body) {
-		return fmt.Errorf("%s contains unresolved conflict markers; edit the file or run creght resolve", remotePath)
+		return singleFileMarkerError(remotePath)
 	}
 
 	client, cfg, err := r.clientFromConfig()
@@ -344,6 +345,11 @@ func pushOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 		return fmt.Errorf("%s is readonly", remotePath)
 	}
 	if remoteOK && remoteEntry.Hash == local.Hash {
+		// A matching hash means the remote text can also be used to check for
+		// markers when the local body was deferred.
+		if !force && hasConflictMarkers(remoteEntry.Body) {
+			return singleFileMarkerError(remotePath)
+		}
 		if err := r.store.PutStateFileEntry(dir, siteRef, cfg.APIHost, remoteEntry); err != nil {
 			return err
 		}
@@ -362,6 +368,14 @@ func pushOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 			return fmt.Errorf("%s changed both locally and remotely; run creght pull %s to merge, or use --force to overwrite the remote file", remotePath, rawPath)
 		}
 	}
+	local, err = r.store.LoadLocalBody(local)
+	if err != nil {
+		return err
+	}
+	if !force && hasConflictMarkers(local.Body) {
+		return singleFileMarkerError(remotePath)
+	}
+
 	if force && remoteOK && (!baseOK || remoteEntry.Hash != base.Hash) {
 		backupDir, err := r.store.WriteBackupFiles(dir, "remote", map[string]string{remotePath: remoteEntry.Body})
 		if err != nil {
@@ -382,6 +396,10 @@ func pushOneFile(ctx context.Context, projectID string, realSiteID string, dir s
 	}
 	fmt.Fprintf(r.out, "Pushed %s\n", remotePath)
 	return nil
+}
+
+func singleFileMarkerError(path string) error {
+	return fmt.Errorf("%s contains unresolved conflict markers; edit the file or run creght resolve", path)
 }
 
 // runRemove deletes one remote file, whether or not .creghtignore hides it.

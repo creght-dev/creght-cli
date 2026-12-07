@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -19,6 +20,12 @@ type FileSystem interface {
 	Stat(name string) (fs.FileInfo, error)
 	MkdirAll(name string, perm fs.FileMode) error
 	Remove(name string) error
+}
+
+// ContentHasher provides a cached QetagHash for the current version of a
+// known UTF-8 file. A miss falls back to reading and validating the bytes.
+type ContentHasher interface {
+	ContentHash(ctx context.Context, name string) (hash string, ok bool, err error)
 }
 
 // Storage routes workspace I/O to an injected filesystem. Its zero value uses
@@ -66,6 +73,28 @@ func (s Storage) Abs(name string) (string, error) {
 		return name, err
 	}
 	return filepath.Abs(name)
+}
+
+func (s Storage) cachedContentHash(name string) (string, bool, error) {
+	hasher, ok := s.FS.(ContentHasher)
+	if !ok {
+		return "", false, nil
+	}
+	if err := s.context().Err(); err != nil {
+		return "", false, err
+	}
+	name, err := virtualName(name)
+	if err != nil {
+		return "", false, err
+	}
+	hash, ok, err := hasher.ContentHash(s.context(), name)
+	if err == nil && ok && hash == "" {
+		err = errors.New("filesystem returned an empty content hash")
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("get content hash for %s: %w", name, err)
+	}
+	return hash, ok, nil
 }
 
 func (s Storage) ReadFile(name string) ([]byte, error) {

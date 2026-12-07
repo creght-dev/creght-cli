@@ -70,7 +70,7 @@ func (store Storage) Pull(ctx context.Context, client *creght.Client, projectID 
 			return PullResult{}, err
 		}
 		state.Files = FilterIgnoredState(ignore, state.Files)
-		localFiles, err := store.LocalFileSnapshot(dir)
+		localFiles, err := store.localFileIndex(dir)
 		if err != nil {
 			return PullResult{}, err
 		}
@@ -136,7 +136,19 @@ func (store Storage) SafePullWorkspace(root string, siteID string, apiHost strin
 		return outcome, fmt.Errorf("workspace state belongs to %s, not %s", state.SiteID, siteID)
 	}
 
-	localFiles, err := store.LocalFileSnapshot(root)
+	localFiles, err := store.localFileIndex(root)
+	if err != nil {
+		return outcome, err
+	}
+
+	// A clean pull only needs the hashes. A file edited on both sides needs
+	// the local body for marker detection, merge, and any resulting backup.
+	err = store.loadLocalBodies(localFiles, func(local SnapshotEntry) bool {
+		base, baseOK := state.Files[local.Path]
+		remote, remoteOK := remoteFiles[local.Path]
+		return hasState && baseOK && remoteOK && local.Hash != base.Hash &&
+			remote.Hash != base.Hash && local.Hash != remote.Hash
+	})
 	if err != nil {
 		return outcome, err
 	}

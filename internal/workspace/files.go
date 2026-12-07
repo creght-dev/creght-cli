@@ -296,18 +296,34 @@ func (store Storage) WriteBackupFiles(root string, label string, files map[strin
 // overwritten by incoming content and whose current content diverged from the
 // recorded base (uncommitted local work). Returns "" when nothing needed it.
 func (store Storage) BackupOverwrittenLocalFiles(root string, state WorkspaceState, hasState bool, localFiles map[string]SnapshotEntry, incoming map[string]string) (string, error) {
-	toBackup := map[string]string{}
+	candidates := map[string]SnapshotEntry{}
 	for path, newBody := range incoming {
 		local, ok := localFiles[path]
-		if !ok || local.Body == newBody {
+		if !ok {
 			continue
 		}
-		if hasState {
-			if base, ok := state.Files[path]; ok && base.Hash == local.Hash {
+		if base, ok := state.Files[path]; hasState && ok && base.Hash == local.Hash {
+			continue
+		}
+		if local.localPath != "" {
+			hash, err := QetagHash([]byte(newBody))
+			if err != nil {
+				return "", fmt.Errorf("hash incoming %s: %w", path, err)
+			}
+			if local.Hash == hash {
 				continue
 			}
 		}
-		toBackup[path] = local.Body
+		candidates[path] = local
+	}
+	if err := store.loadLocalBodies(candidates, nil); err != nil {
+		return "", err
+	}
+	toBackup := map[string]string{}
+	for path, local := range candidates {
+		if local.Body != incoming[path] {
+			toBackup[path] = local.Body
+		}
 	}
 	if len(toBackup) == 0 {
 		return "", nil

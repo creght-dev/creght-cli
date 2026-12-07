@@ -241,12 +241,26 @@ func (s *Syncer) buildPlanContext(ctx context.Context, allowDelete bool) (syncPl
 		return syncPlanContext{}, err
 	}
 
-	localFiles, err := store.LocalFileSnapshot(s.dir)
+	localFiles, err := store.localFileIndex(s.dir)
 	if err != nil {
 		return syncPlanContext{}, err
 	}
 
 	remoteFiles := s.currentRemoteFileSnapshot()
+	err = store.loadLocalBodies(localFiles, func(local SnapshotEntry) bool {
+		base, baseOK := state.Files[local.Path]
+		remote, remoteOK := remoteFiles[local.Path]
+		if remoteOK && (remote.Readonly || local.Hash == remote.Hash) {
+			return false
+		}
+		if !hasState || !baseOK {
+			return !remoteOK
+		}
+		return local.Hash != base.Hash && remote.Hash == base.Hash
+	})
+	if err != nil {
+		return syncPlanContext{}, err
+	}
 	plan := BuildSyncPlan(state, hasState, localFiles, remoteFiles, allowDelete)
 	plan.IgnoredRemote = s.currentIgnoredRemote()
 	return syncPlanContext{
@@ -470,42 +484,34 @@ func (s *Syncer) collectLocalSnapshotActions(ctx context.Context) ([]localFileAc
 }
 
 func (s *Syncer) localFileAction(store Storage, localPath, remotePath string) (localFileAction, bool, error) {
-	bodyBytes, err := store.ReadFile(localPath)
-	if err != nil {
-		return localFileAction{}, false, fmt.Errorf("read %s: %w", remotePath, err)
-	}
-	if !IsUTF8FileBody(bodyBytes) {
-		return localFileAction{}, false, nil
-	}
-	hash, err := QetagHash(bodyBytes)
-	if err != nil {
+	local, err := store.localFileEntry(localPath, remotePath, true)
+	if err != nil || local.Path == "" {
 		return localFileAction{}, false, err
 	}
-	body := string(bodyBytes)
 
 	s.mu.Lock()
 	remote, exist := s.remoteByPath[remotePath]
 	s.mu.Unlock()
 
-	if exist && remote.Readonly {
+	if exist && (remote.Readonly || remote.Hash == local.Hash) {
 		return localFileAction{}, false, nil
 	}
-	if exist && remote.Hash != "" && remote.Hash == hash {
-		return localFileAction{}, false, nil
+	local, err = store.LoadLocalBody(local)
+	if err != nil {
+		return localFileAction{}, false, err
 	}
-
 	action := creght.SiteActionChange{
 		Action: "file_create",
 		File: creght.SiteActionFileSpec{
 			Path: creght.StringPtr(remotePath),
-			Body: creght.StringPtr(body),
+			Body: creght.StringPtr(local.Body),
 		},
 	}
 	if exist {
 		action.Action = "file_update"
 		action.File = creght.SiteActionFileSpec{
 			ID:   remote.ID,
-			Body: creght.StringPtr(body),
+			Body: creght.StringPtr(local.Body),
 		}
 	}
 

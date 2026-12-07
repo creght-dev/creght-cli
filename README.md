@@ -964,6 +964,29 @@ tenant. Runs can execute concurrently.
 Serialize edits and sync commands that share a workspace, including runs in
 different processes.
 
+A filesystem can also implement the optional `cli.ContentHasher` interface
+to avoid reading unchanged worktree files during pull, status, diff and push.
+
+```go
+type ContentHasher interface {
+    ContentHash(ctx context.Context, name string) (hash string, ok bool, err error)
+}
+```
+
+Use the same root-relative paths as `FileSystem`. Return `ok=true` with the
+`cli.HashBytes(body)` value for the current version of a file whose contents
+are known to be valid UTF-8. If the cache has no entry for that version or
+UTF-8 eligibility is unknown, return `ok=false` and the CLI reads the file
+and computes its hash. An error aborts the command and identifies the file.
+Hash lookups share the `FileConcurrency` limit with other filesystem calls.
+
+The hash is the Creght file hash, a URL-safe Base64 Qiniu ETag of the exact
+bytes using 4 MiB blocks. `cli.HashBytes` also preserves the CLI's empty-file
+value `Fg==`. A storage provider's ETag can key the cache. Store the Creght
+hash and UTF-8 eligibility as the cached values. The CLI still retrieves
+bodies for operations such as uploads, merges, backups and conflict-marker
+checks.
+
 | Available in embedded mode | Behavior |
 | --- | --- |
 | `pull`, `push`, `diff`, `status`, `resolve`, `cat`, `rm` | Whole-workspace and single-file operations where supported. `status` shows the same plan as `diff`, including `--json`. `pull --version_no` can open a read-only snapshot. |
