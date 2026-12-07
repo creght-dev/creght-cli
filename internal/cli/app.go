@@ -706,7 +706,37 @@ func runPublish(ctx context.Context, args []string) error {
 	}
 
 	printPublishResult(r.out, projectID, realSiteID, result, liveURLScheme(ctx, client))
+	printSSRCheck(r.out, result.SSRCheck)
 	return nil
+}
+
+// printSSRCheck lists what the platform found would make pages fall back to
+// browser rendering. The publish already succeeded; these are warnings.
+func printSSRCheck(out io.Writer, check *creght.SSRCheckResult) {
+	if check == nil || len(check.Issues) == 0 {
+		return
+	}
+	fmt.Fprintln(out, "\nWarning: these pages will fall back to rendering in the browser (the site still works, but loads slower and search engines may not see the content):")
+	for _, is := range check.Issues {
+		file := is.File
+		if file != "" && is.Line > 0 {
+			file = fmt.Sprintf("%s:%d", file, is.Line)
+		}
+		switch is.Kind {
+		case "missing_package":
+			fmt.Fprintf(out, "  %s: package %q is not available for server-side rendering; use a supported package\n", file, is.Package)
+		case "missing_file":
+			fmt.Fprintf(out, "  %s: cannot find %q\n", file, is.Specifier)
+		case "load_error":
+			fmt.Fprintf(out, "  site code throws while loading: %s\n", is.Message)
+		default:
+			if file != "" {
+				fmt.Fprintf(out, "  %s: %s\n", file, is.Message)
+			} else {
+				fmt.Fprintf(out, "  %s\n", is.Message)
+			}
+		}
+	}
 }
 
 // printPublishResult reports what went live and where, naming the published

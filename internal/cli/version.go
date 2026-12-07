@@ -325,6 +325,7 @@ func runVersionPublish(ctx context.Context, args []string) error {
 	if strings.TrimSpace(target.Note) != "" {
 		fmt.Fprintf(r.out, "note: %s\n", strings.TrimSpace(target.Note))
 	}
+	printSSRCheck(r.out, result.SSRCheck)
 	return nil
 }
 

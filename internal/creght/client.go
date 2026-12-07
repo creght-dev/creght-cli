@@ -1103,6 +1103,26 @@ type PublishVersionResult struct {
 	Published bool     `json:"published"`
 	Changed   bool     `json:"changed"`
 	Targets   []string `json:"targets"`
+	// SSRCheck is the server-side rendering check the platform runs on the
+	// published version. Issues only make pages fall back to browser rendering;
+	// the publish itself succeeded. Nil on platforms that don't run it.
+	SSRCheck *SSRCheckResult `json:"ssr_check,omitempty"`
+}
+
+type SSRCheckResult struct {
+	Checked bool            `json:"checked"`
+	Reason  string          `json:"reason,omitempty"`
+	Issues  []SSRCheckIssue `json:"issues"`
+}
+
+type SSRCheckIssue struct {
+	// Kind is missing_package, missing_file, bundle_error or load_error.
+	Kind      string `json:"kind"`
+	File      string `json:"file,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Specifier string `json:"specifier,omitempty"`
+	Package   string `json:"package,omitempty"`
+	Message   string `json:"message"`
 }
 
 func (c *Client) GetSitePublishState(ctx context.Context, projectID string, siteID string) (SitePublishState, error) {
