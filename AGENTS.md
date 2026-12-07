@@ -35,6 +35,16 @@ It supports:
   file — never as NAME=VALUE. The backend's POST replaces the whole row, so set
   creates with POST and updates an existing name with PUT, sending only the
   fields the user gave
+- site operations the editor has: `creght func logs` (Func run log),
+  `creght redirect list/add/remove`, `creght stats [overview|visits|events|project]`,
+  `creght auth users list/get/reset-password/unlock` (the site's login users)
+  and `creght project rename` / `creght site rename` (`internal/cli/site_admin*.go`).
+  Most of these endpoints are registered only under `/api/p` on the backend, so
+  the client calls `/api/p` there (bearer tokens work on both prefixes). The
+  backend replaces redirects as a whole table (GET/PUT, DELETE clears all), so
+  add/remove read, edit and write back; it does not check redirect loops, so
+  the CLI does. reset_password needs the caller to supply the password: without
+  one the CLI generates it and prints it once
 - searching the UI reference library (`creght refs search/vocab`, backed by the
   public Func `/func/refs.*` on the library's own Creght site, not the API host;
   no login; `--save` downloads CDN-resized images for agents that read local files)
