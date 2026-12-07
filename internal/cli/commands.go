@@ -350,6 +350,8 @@ the workspace copy. Inside a pulled workspace, --site_id is optional.`),
 	root.AddCommand(formCommand(ctx, rawArgs))
 	root.AddCommand(tableCommand(ctx, rawArgs))
 	root.AddCommand(funcCommand(ctx, rawArgs))
+	root.AddCommand(domainCommand(ctx, rawArgs))
+	root.AddCommand(envCommand(ctx, rawArgs))
 	root.AddCommand(uploadCommand(ctx, rawArgs))
 	root.AddCommand(legacyCommand(ctx, rawArgs, []string{"export"}, "export <project_id>", "Download a project as a package to move it to another Creght deployment.", runExport, func(flags *pflag.FlagSet) {
 		flags.String("out", "", "Output file (default <project_id>-<time>.creght.zip).")

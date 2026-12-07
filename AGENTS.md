@@ -22,6 +22,19 @@ It supports:
 - browsing project templates and creating a project from one (`creght tpl
   list/get/categories/use`, backed by `/api/u/tpl/*`; `tpl use` wraps
   `POST /api/u/project` with `tpl_id` and prints the new sites ready to pull)
+- managing a site's custom domains (`creght domain list/add/status/ssl/primary/remove`,
+  backed by the editor's `/api/u/project/:p/site/:s/domain*` endpoints): add binds
+  the domain and, when its CNAME already points at the site's system domain,
+  verifies DNS and requests a Let's Encrypt certificate in the same run;
+  status re-runs the DNS check. The domain list response carries certificate
+  material (an uploaded certificate's private key included), so the client
+  type `creght.Domain` deliberately decodes only expiry dates
+- managing the project's Func environment variables (`creght env
+  list/set/unset`, backed by `/api/u/project/:p/env`). Values are taken the way
+  `gh secret set` takes them — hidden prompt, stdin, `--body`, or `-f` dotenv
+  file — never as NAME=VALUE. The backend's POST replaces the whole row, so set
+  creates with POST and updates an existing name with PUT, sending only the
+  fields the user gave
 - searching the UI reference library (`creght refs search/vocab`, backed by the
   public Func `/func/refs.*` on the library's own Creght site, not the API host;
   no login; `--save` downloads CDN-resized images for agents that read local files)
