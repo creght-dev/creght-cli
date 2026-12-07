@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -179,33 +180,47 @@ func BenchmarkEmbeddedSync104(b *testing.B) {
 	}
 }
 
+func hashCacheSyncFixture(tb testing.TB, command string) ([]creght.File, *httptest.Server, *memoryFS, []string) {
+	tb.Helper()
+	files, server := siteFixture(tb, benchmarkFiles)
+	if command == "pull" {
+		// Measure an incremental pull with one remote edit.
+		files[0] = fileWithBody(tb, files[0], "// older version\n")
+	}
+	mem := seededWorkspace(tb, server.URL, files, false)
+	if command == "push" || command == "push-path" {
+		// Measure a push with one edited file and 103 unchanged.
+		files[0] = fileWithBody(tb, files[0], files[0].Body+"// edited locally\n")
+		if err := mem.WriteFile("site"+files[0].Path, []byte(files[0].Body), 0o644); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	args := []string{command}
+	if command == "push-path" {
+		args = []string{"push", files[0].Path}
+	}
+	return files, server, mem, args
+}
+
 // BenchmarkEmbeddedHashCache104 models an adapter that already knows the
 // current object version. Hash lookup is local, while each FS call costs 50 ms.
 func BenchmarkEmbeddedHashCache104(b *testing.B) {
-	for _, command := range []string{"pull", "status", "push"} {
+	for _, command := range []string{"pull", "status", "push", "push-path"} {
 		for _, hit := range []bool{false, true} {
 			mode := "miss"
 			if hit {
 				mode = "hit"
 			}
 			b.Run(command+"/"+mode, func(b *testing.B) {
-				var reads int64
+				var reads, lookups int64
+				operations := map[string]*atomic.Int64{
+					"stat": {}, "list": {}, "read": {}, "write": {}, "mkdir": {}, "remove": {},
+				}
 				for b.Loop() {
 					b.StopTimer()
-					files, server := siteFixture(b, benchmarkFiles)
-					if command == "pull" {
-						// Measure an incremental pull with one remote edit.
-						files[0] = fileWithBody(b, files[0], "// older version\n")
-					}
-					mem := seededWorkspace(b, server.URL, files, false)
-					if command == "push" {
-						// Measure a push with one edited file and 103 unchanged.
-						files[0] = fileWithBody(b, files[0], files[0].Body+"// edited locally\n")
-						if err := mem.WriteFile("site"+files[0].Path, []byte(files[0].Body), 0o644); err != nil {
-							b.Fatal(err)
-						}
-					}
-					fsys := &hashLookupFS{FileSystem: observedFS{FileSystem: mem, before: func(_, _ string) error {
+					files, server, mem, args := hashCacheSyncFixture(b, command)
+					fsys := &hashLookupFS{FileSystem: observedFS{FileSystem: mem, before: func(op, _ string) error {
+						operations[op].Add(1)
 						time.Sleep(50 * time.Millisecond)
 						return nil
 					}}}
@@ -215,16 +230,21 @@ func BenchmarkEmbeddedHashCache104(b *testing.B) {
 					var stderr bytes.Buffer
 					opts := cli.Options{APIHost: server.URL, Dir: "site", FS: fsys, Stderr: &stderr}
 					b.StartTimer()
-					code := cli.Run(context.Background(), []string{command}, opts)
+					code := cli.Run(context.Background(), args, opts)
 					b.StopTimer()
 					reads += int64(fsys.reads.Load())
+					lookups += int64(fsys.lookups.Load())
 					server.Close()
 					if code != 0 {
 						b.Fatal(strings.TrimSpace(stderr.String()))
 					}
 					b.StartTimer()
 				}
+				for op, count := range operations {
+					b.ReportMetric(float64(count.Load())/float64(b.N), "fs-"+op+"/op")
+				}
 				b.ReportMetric(float64(reads)/float64(b.N), "worktree-reads/op")
+				b.ReportMetric(float64(lookups)/float64(b.N), "content-hashes/op")
 			})
 		}
 	}

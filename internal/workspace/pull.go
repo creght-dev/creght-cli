@@ -38,7 +38,7 @@ type PullResult struct {
 // workspace of the same site), three-way against the recorded base, and records
 // the new base. apiHost is stamped on a workspace that has none recorded.
 func (store Storage) Pull(ctx context.Context, client *creght.Client, projectID string, siteID string, dir string, apiHost string, opts PullOptions, out io.Writer) (PullResult, error) {
-	store = store.WithContext(ctx)
+	store = store.WithContext(ctx).WithWorkspaceCache()
 	if out == nil {
 		out = io.Discard
 	}

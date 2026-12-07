@@ -122,11 +122,15 @@ type Workspace struct {
 
 // OpenWorkspace reads dir's .creght/state.json. dir must be the workspace root.
 func OpenWorkspace(dir string) (Workspace, error) {
+	return openWorkspace(workspace.Storage{}, dir)
+}
+
+func openWorkspace(store workspace.Storage, dir string) (Workspace, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return Workspace{}, fmt.Errorf("resolve dir: %w", err)
 	}
-	state, hasState, err := workspace.LoadWorkspaceState(root)
+	state, hasState, err := store.LoadWorkspaceState(root)
 	if err != nil {
 		return Workspace{}, err
 	}
@@ -319,11 +323,12 @@ func (c *Client) syncer(ctx context.Context, dir string) (*workspace.Syncer, err
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	ws, err := OpenWorkspace(dir)
+	store := c.store.WithContext(ctx).WithWorkspaceCache()
+	ws, err := openWorkspace(store, dir)
 	if err != nil {
 		return nil, err
 	}
-	return c.store.WithContext(ctx).NewSyncer(c.api, ws.Site.ProjectID, ws.Site.SiteID, ws.Dir, c.host, c.log)
+	return store.NewSyncer(c.api, ws.Site.ProjectID, ws.Site.SiteID, ws.Dir, c.host, c.log)
 }
 
 // Side picks which half of a conflict Resolve keeps.

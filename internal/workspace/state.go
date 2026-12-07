@@ -3,6 +3,7 @@ package workspace
 import (
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -90,7 +91,8 @@ func baseObjectPath(root string, hash string) string {
 // whose Body does not match their Hash (e.g. hash-only entries carried over
 // from a previous state) are skipped; their blob is either already stored or
 // simply unavailable.
-func (store Storage) writeBaseObjects(root string, files map[string]SnapshotEntry) error {
+func (store Storage) writeBaseObjects(root string, files map[string]SnapshotEntry, keep map[string]StateEntry) error {
+	store = store.WithWorkspaceCache()
 	// Several paths can share a blob. Give that hash a single job so workers
 	// never write the same object concurrently.
 	byHash := make(map[string][]SnapshotEntry, len(files))
@@ -100,13 +102,29 @@ func (store Storage) writeBaseObjects(root string, files map[string]SnapshotEntr
 			byHash[file.Hash] = append(byHash[file.Hash], file)
 		}
 	}
-	return forFiles(store, slices.Sorted(maps.Keys(byHash)), func(store Storage, _ int, hash string) error {
+	// One directory read gives both the existing object names and the stale
+	// objects to collect after the writes. A missing directory is an empty
+	// inventory. Retain per-object checks when listing is unavailable.
+	entries, listErr := store.ReadDir(filepath.Join(root, StateDirName, BaseDirName))
+	known := make(map[string]fs.DirEntry, len(entries))
+	if listErr == nil {
+		for _, entry := range entries {
+			known[entry.Name()] = entry
+		}
+	}
+	err := forFiles(store, slices.Sorted(maps.Keys(byHash)), func(store Storage, _ int, hash string) error {
 		group := byHash[hash]
 		path := baseObjectPath(root, hash)
-		if _, err := store.Stat(path); err == nil {
+		entry := known[hash]
+		if entry != nil && entry.Type()&fs.ModeSymlink == 0 {
 			return nil
-		} else if !isNotExist(err) {
-			return fmt.Errorf("check base object %s for %s: %w", hash, group[0].Path, err)
+		}
+		if (listErr != nil && !isNotExist(listErr)) || entry != nil {
+			if _, err := store.Stat(path); err == nil {
+				return nil
+			} else if !isNotExist(err) {
+				return fmt.Errorf("check base object %s for %s: %w", hash, group[0].Path, err)
+			}
 		}
 		for _, file := range group {
 			if file.localPath != "" {
@@ -130,6 +148,10 @@ func (store Storage) writeBaseObjects(root string, files map[string]SnapshotEntr
 		}
 		return nil
 	})
+	if err != nil || keep == nil || listErr != nil {
+		return err
+	}
+	return store.removeStaleBaseObjects(root, keep, entries)
 }
 
 // readBaseObject returns the stored base content for a hash, if present.
@@ -148,13 +170,17 @@ func (store Storage) ReadBaseObject(root string, hash string) (string, bool) {
 
 // gcBaseObjects removes base objects no longer referenced by the state.
 func (store Storage) gcBaseObjects(root string, files map[string]StateEntry) error {
-	referenced := map[string]struct{}{}
-	for _, entry := range files {
-		referenced[entry.Hash] = struct{}{}
-	}
 	entries, err := store.ReadDir(filepath.Join(root, StateDirName, BaseDirName))
 	if err != nil {
 		return store.context().Err()
+	}
+	return store.removeStaleBaseObjects(root, files, entries)
+}
+
+func (store Storage) removeStaleBaseObjects(root string, files map[string]StateEntry, entries []fs.DirEntry) error {
+	referenced := map[string]struct{}{}
+	for _, entry := range files {
+		referenced[entry.Hash] = struct{}{}
 	}
 	var stale []string
 	for _, entry := range entries {
@@ -169,7 +195,7 @@ func (store Storage) gcBaseObjects(root string, files map[string]StateEntry) err
 }
 
 func (store Storage) LoadWorkspaceState(root string) (WorkspaceState, bool, error) {
-	body, err := store.ReadFile(StatePath(root))
+	body, err := store.readMetadata(StatePath(root))
 	if isNotExist(err) {
 		return WorkspaceState{}, false, nil
 	}
@@ -274,10 +300,7 @@ func (store Storage) SaveWorkspaceState(root string, siteID string, apiHost stri
 	if err := store.WriteFile(StatePath(root), append(body, '\n'), 0o644); err != nil {
 		return fmt.Errorf("write state: %w", err)
 	}
-	if err := store.writeBaseObjects(root, files); err != nil {
-		return err
-	}
-	return store.gcBaseObjects(root, state.Files)
+	return store.writeBaseObjects(root, files, state.Files)
 }
 
 // dropStateFileEntry removes one file's base entry after its remote copy is
@@ -335,7 +358,7 @@ func (store Storage) PutStateFileEntry(root string, siteID string, apiHost strin
 	if err := store.WriteFile(StatePath(root), append(body, '\n'), 0o644); err != nil {
 		return fmt.Errorf("write state: %w", err)
 	}
-	return store.writeBaseObjects(root, map[string]SnapshotEntry{entry.Path: entry})
+	return store.writeBaseObjects(root, map[string]SnapshotEntry{entry.Path: entry}, nil)
 }
 
 func RemoteFileSnapshot(files []creght.File) map[string]SnapshotEntry {

@@ -34,6 +34,7 @@ type Storage struct {
 	FS              FileSystem
 	FileConcurrency int
 	ctx             context.Context
+	cache           *workspaceCache
 }
 
 // WithContext scopes subsequent operations to ctx without changing the
@@ -115,6 +116,7 @@ func (s Storage) WriteFile(name string, data []byte, perm fs.FileMode) error {
 	if err := s.context().Err(); err != nil {
 		return err
 	}
+	defer s.invalidateFile(name)
 	if s.FS == nil {
 		return os.WriteFile(name, data, perm)
 	}
@@ -129,14 +131,22 @@ func (s Storage) ReadDir(name string) ([]fs.DirEntry, error) {
 	if err := s.context().Err(); err != nil {
 		return nil, err
 	}
+	var entries []fs.DirEntry
+	var err error
 	if s.FS == nil {
-		return os.ReadDir(name)
+		entries, err = os.ReadDir(name)
+	} else {
+		var virtual string
+		virtual, err = virtualName(name)
+		if err != nil {
+			return nil, err
+		}
+		entries, err = s.FS.ReadDir(virtual)
 	}
-	name, err := virtualName(name)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		s.rememberDirectory(name)
 	}
-	return s.FS.ReadDir(name)
+	return entries, err
 }
 
 func (s Storage) Stat(name string) (fs.FileInfo, error) {
@@ -157,6 +167,13 @@ func (s Storage) MkdirAll(name string, perm fs.FileMode) error {
 	if err := s.context().Err(); err != nil {
 		return err
 	}
+	return s.ensureDirectory(name, perm)
+}
+
+func (s Storage) mkdirAll(name string, perm fs.FileMode) error {
+	if err := s.context().Err(); err != nil {
+		return err
+	}
 	if s.FS == nil {
 		return os.MkdirAll(name, perm)
 	}
@@ -171,6 +188,7 @@ func (s Storage) Remove(name string) error {
 	if err := s.context().Err(); err != nil {
 		return err
 	}
+	defer s.invalidateFile(name)
 	if s.FS == nil {
 		return os.Remove(name)
 	}
@@ -223,6 +241,10 @@ func (s Storage) walk(name string, entry fs.DirEntry, fn fs.WalkDirFunc) error {
 	if err != nil {
 		return fn(name, entry, err)
 	}
+	return s.walkChildren(name, children, fn)
+}
+
+func (s Storage) walkChildren(name string, children []fs.DirEntry, fn fs.WalkDirFunc) error {
 	children = slices.Clone(children)
 	slices.SortFunc(children, func(a, b fs.DirEntry) int {
 		return strings.Compare(a.Name(), b.Name())

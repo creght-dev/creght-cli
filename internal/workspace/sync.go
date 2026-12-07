@@ -146,13 +146,7 @@ func (s *Syncer) Push(ctx context.Context) (PushReport, error) {
 		return PushReport{}, err
 	}
 
-	err := store.MkdirAll(s.dir, 0o755)
-	if err != nil {
-		return PushReport{}, fmt.Errorf("create local dir: %w", err)
-	}
-
-	err = s.refreshRemote(ctx)
-	if err != nil {
+	if err := s.refreshRemote(ctx); err != nil {
 		return PushReport{}, err
 	}
 
@@ -210,10 +204,6 @@ func (s *Syncer) PushSafe(ctx context.Context, allowDelete bool, skipConflicts b
 
 func (s *Syncer) buildPlanContext(ctx context.Context, allowDelete bool) (syncPlanContext, error) {
 	store := s.store.WithContext(ctx)
-	err := store.MkdirAll(s.dir, 0o755)
-	if err != nil {
-		return syncPlanContext{}, fmt.Errorf("create local dir: %w", err)
-	}
 
 	state, hasState, err := store.LoadWorkspaceState(s.dir)
 	if err != nil {

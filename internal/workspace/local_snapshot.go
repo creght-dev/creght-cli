@@ -20,7 +20,11 @@ func (store Storage) LocalFileEntry(root, remotePath string, useHash bool) (Snap
 }
 
 func (store Storage) localFileSnapshot(root, onlyPath string, useHash bool) (map[string]SnapshotEntry, error) {
-	paths, err := store.workspaceFilePaths(root)
+	var paths []string
+	err := store.walkWorkspaceFiles(root, onlyPath, func(path string) error {
+		paths = append(paths, path)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -29,9 +33,6 @@ func (store Storage) localFileSnapshot(root, onlyPath string, useHash bool) (map
 		remotePath, err := LocalPathToRemote(root, path)
 		if err != nil {
 			return err
-		}
-		if onlyPath != "" && onlyPath != remotePath {
-			return nil
 		}
 		entries[i], err = store.localFileEntry(path, remotePath, useHash)
 		return err

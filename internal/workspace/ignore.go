@@ -22,7 +22,7 @@ type creghtIgnore struct {
 }
 
 func (store Storage) LoadCreghtIgnore(root string) (*creghtIgnore, error) {
-	body, err := store.ReadFile(filepath.Join(root, CreghtIgnoreFileName))
+	body, err := store.readMetadata(filepath.Join(root, CreghtIgnoreFileName))
 	if isNotExist(err) {
 		return &creghtIgnore{}, nil
 	}

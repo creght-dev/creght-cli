@@ -48,6 +48,7 @@ func Run(ctx context.Context, args []string) error {
 	targetWorkspaceDir = ""
 	resetTokenCommandCache()
 
+	ctx = context.WithValue(ctx, invocationKey{}, invocationFor(ctx))
 	cmd := newRootCommand(ctx, args)
 	cmd.SetArgs(args)
 	cmd.SetOut(os.Stdout)

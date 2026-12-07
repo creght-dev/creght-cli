@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -67,27 +68,43 @@ func IsPathInside(root string, path string) bool {
 // (page/Index.tsx <-> /page/Index.tsx, backend/func/booking.ts <->
 // /backend/func/booking.ts).
 func (store Storage) WalkWorkspaceFiles(root string, fn func(localPath string) error) error {
-	if _, err := store.Stat(root); isNotExist(err) {
+	return store.walkWorkspaceFiles(root, "", fn)
+}
+
+func (store Storage) walkWorkspaceFiles(root, onlyPath string, fn func(localPath string) error) error {
+	children, err := store.ReadDir(root)
+	if isNotExist(err) {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	ignore, err := store.LoadCreghtIgnore(root)
 	if err != nil {
 		return err
 	}
-	if err := store.rejectLegacyFrontendLayout(root, ignore); err != nil {
+	if err := store.rejectLegacyFrontendLayout(root, children, ignore); err != nil {
 		return err
 	}
-	return store.walkDir(root, func(path string, d os.DirEntry, err error) error {
+
+	var target string
+	if onlyPath != "" {
+		target, err = store.RemotePathToLocal(root, onlyPath)
 		if err != nil {
 			return err
 		}
-		if ShouldSkipLocalPath(root, path) {
-			if d.IsDir() {
+	}
+	err = store.walkChildren(root, children, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if ShouldSkipLocalPath(root, path) || (target != "" && !IsPathInside(path, target)) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if d.IsDir() {
+		if ShouldSkipLocalPath(root, path) || (target != "" && path != target) {
 			return nil
 		}
 		remotePath, err := LocalPathToRemote(root, path)
@@ -99,21 +116,33 @@ func (store Storage) WalkWorkspaceFiles(root string, fn func(localPath string) e
 		}
 		return fn(path)
 	})
+	if err == fs.SkipAll || err == fs.SkipDir {
+		return nil
+	}
+	return err
 }
 
 // rejectLegacyFrontendLayout errors on workspaces pulled by older CLI versions
 // that nested site files under frontend/; syncing those paths as-is would
 // create bogus remote /frontend/* files and delete the real remote files.
-func (store Storage) rejectLegacyFrontendLayout(root string, ignore *creghtIgnore) error {
+func (store Storage) rejectLegacyFrontendLayout(root string, children []fs.DirEntry, ignore *creghtIgnore) error {
+	if ignore.Matches("/frontend") || ignore.Matches("/frontend/__creght_ignore_probe__") {
+		return nil
+	}
+	for _, entry := range children {
+		if entry.Name() == "frontend" && (entry.IsDir() || entry.Type()&fs.ModeSymlink != 0) {
+			return store.checkLegacyFrontend(root, ignore)
+		}
+	}
+	return nil
+}
+
+func (store Storage) checkLegacyFrontend(root string, ignore *creghtIgnore) error {
 	frontendRoot := filepath.Join(root, "frontend")
 	info, err := store.Stat(frontendRoot)
 	if err != nil || !info.IsDir() {
 		return nil
 	}
-	if ignore.Matches("/frontend") || ignore.Matches("/frontend/__creght_ignore_probe__") {
-		return nil
-	}
-
 	hasSyncableFile := false
 	hasFile := false
 	err = store.walkDir(frontendRoot, func(path string, d os.DirEntry, err error) error {

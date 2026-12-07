@@ -51,7 +51,7 @@ func invocationFor(ctx context.Context) *invocation {
 	if run, ok := ctx.Value(invocationKey{}).(*invocation); ok {
 		return run
 	}
-	return &invocation{store: (workspace.Storage{}).WithContext(ctx), out: os.Stdout, errOut: os.Stderr}
+	return &invocation{store: (workspace.Storage{}).WithContext(ctx).WithWorkspaceCache(), out: os.Stdout, errOut: os.Stderr}
 }
 
 type diskRoot struct{ *os.Root }
@@ -99,7 +99,7 @@ func runEmbedded(ctx context.Context, args []string, opts EmbeddedOptions) error
 	}
 	run := &invocation{
 		embedded: &opts, out: opts.Stdout, errOut: opts.Stderr,
-		store: (workspace.Storage{FileConcurrency: opts.FileConcurrency}).WithContext(ctx),
+		store: (workspace.Storage{FileConcurrency: opts.FileConcurrency}).WithContext(ctx).WithWorkspaceCache(),
 	}
 	if opts.FS == nil {
 		if opts.Dir == "" {

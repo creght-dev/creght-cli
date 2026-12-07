@@ -130,17 +130,21 @@ func TestEmbeddedPullCancelStopsFurtherFileOperations(t *testing.T) {
 	var releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	defer unblock()
-	var mkdirs, writes atomic.Int32
+	var workWrites, metadataWrites, mkdirs atomic.Int32
 	mem := seededWorkspace(t, server.URL, nil, false)
 	fsys := observedFS{FileSystem: mem, before: func(op, name string) error {
 		if op == "mkdir" && name == "site/page" {
-			if mkdirs.Add(1) <= workers {
-				started <- struct{}{}
-			}
-			<-release
+			mkdirs.Add(1)
 		}
 		if op == "write" {
-			writes.Add(1)
+			if strings.HasPrefix(name, "site/page/") {
+				if workWrites.Add(1) <= workers {
+					started <- struct{}{}
+				}
+				<-release
+			} else {
+				metadataWrites.Add(1)
+			}
 		}
 		return nil
 	}}
@@ -170,8 +174,11 @@ func TestEmbeddedPullCancelStopsFurtherFileOperations(t *testing.T) {
 		t.Fatal("canceled pull did not finish after in-flight calls returned")
 	}
 	contains(t, stderr.String(), "context canceled")
-	if got, wrote := mkdirs.Load(), writes.Load(); got != workers || wrote != 0 {
-		t.Fatalf("filesystem calls continued after cancellation: mkdir %d, write %d", got, wrote)
+	if got, meta := workWrites.Load(), metadataWrites.Load(); got != workers || meta != 0 {
+		t.Fatalf("filesystem calls continued after cancellation: worktree writes %d, metadata writes %d", got, meta)
+	}
+	if got := mkdirs.Load(); got != 1 {
+		t.Fatalf("workers created the shared parent directory %d times, want 1", got)
 	}
 	if _, err := mem.Stat("site/.creght/state.json"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("canceled pull left workspace state: %v", err)
