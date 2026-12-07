@@ -660,7 +660,11 @@ func runDiff(ctx context.Context, args []string) error {
 		return err
 	}
 	if *jsonOut {
-		return r.printJSON(plan.Result())
+		result, err := plan.Result()
+		if err != nil {
+			return err
+		}
+		return r.printJSON(result)
 	}
 	plan.Print(r.out)
 	if plan.HasConflicts() {

@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/creght-dev/creght-cli/internal/creght"
 	"io/fs"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/creght-dev/creght-cli/internal/creght"
 )
 
 // Version snapshots.
@@ -78,6 +79,7 @@ type SnapshotResult struct {
 
 // pullVersionSnapshot writes version versionNo of the site into root.
 func (store Storage) PullVersionSnapshot(ctx context.Context, client *creght.Client, projectID string, realSiteID string, root string, apiHost string, versionNo int64) (SnapshotResult, error) {
+	store = store.WithContext(ctx)
 	siteRef := projectID + "/" + realSiteID
 	root, err := store.Abs(root)
 	if err != nil {
@@ -229,17 +231,10 @@ func (store Storage) writeSnapshotFiles(root string, files map[string]string) (i
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
-	for _, p := range paths {
-		localPath, err := store.RemotePathToLocal(root, p)
-		if err != nil {
-			return 0, err
-		}
-		if err := store.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
-			return 0, fmt.Errorf("create parent dir for %s: %w", p, err)
-		}
-		if err := store.WriteFile(localPath, []byte(files[p]), 0o644); err != nil {
-			return 0, fmt.Errorf("write %s: %w", p, err)
-		}
+	if err := forFiles(store, paths, func(store Storage, _ int, path string) error {
+		return store.WritePulledFile(root, SnapshotEntry{Path: path, Body: files[path]})
+	}); err != nil {
+		return 0, err
 	}
 	return len(stale), nil
 }

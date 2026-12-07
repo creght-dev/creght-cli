@@ -22,15 +22,16 @@ import (
 )
 
 type EmbeddedOptions struct {
-	APIHost      string
-	Token        string
-	Stdin        io.Reader
-	Stdout       io.Writer
-	Stderr       io.Writer
-	Dir          string
-	FS           workspace.FileSystem
-	Getenv       func(string) string
-	AllowPublish bool
+	APIHost         string
+	Token           string
+	Stdin           io.Reader
+	Stdout          io.Writer
+	Stderr          io.Writer
+	Dir             string
+	FS              workspace.FileSystem
+	FileConcurrency int
+	Getenv          func(string) string
+	AllowPublish    bool
 }
 
 // invocation holds dependencies for the shared site command handlers. A local
@@ -50,7 +51,7 @@ func invocationFor(ctx context.Context) *invocation {
 	if run, ok := ctx.Value(invocationKey{}).(*invocation); ok {
 		return run
 	}
-	return &invocation{out: os.Stdout, errOut: os.Stderr}
+	return &invocation{store: (workspace.Storage{}).WithContext(ctx), out: os.Stdout, errOut: os.Stderr}
 }
 
 type diskRoot struct{ *os.Root }
@@ -86,11 +87,20 @@ var embeddedTransport = &http.Transport{
 }
 
 func runEmbedded(ctx context.Context, args []string, opts EmbeddedOptions) error {
+	if opts.FileConcurrency < 0 {
+		return errors.New("FileConcurrency must be non-negative")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if hasVersionArg(args) {
 		_, err := fmt.Fprintln(opts.Stdout, version)
 		return err
 	}
-	run := &invocation{embedded: &opts, out: opts.Stdout, errOut: opts.Stderr}
+	run := &invocation{
+		embedded: &opts, out: opts.Stdout, errOut: opts.Stderr,
+		store: (workspace.Storage{FileConcurrency: opts.FileConcurrency}).WithContext(ctx),
+	}
 	if opts.FS == nil {
 		if opts.Dir == "" {
 			return fmt.Errorf("embedded CLI requires Dir when FS is nil")

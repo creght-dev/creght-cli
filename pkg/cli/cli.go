@@ -12,7 +12,8 @@ import (
 // FileSystem provides the six operations used to read and write a workspace.
 // Paths use io/fs naming rules with "." as the filesystem root. Implementations
 // must confine operations (including symlink resolution, if supported) to that
-// root, and return errors matching fs.ErrNotExist for missing paths.
+// root, and return errors matching fs.ErrNotExist for missing paths. Set
+// Options.FileConcurrency to 1 if the implementation requires serial calls.
 type FileSystem = workspace.FileSystem
 
 // Options supplies the credentials, streams and workspace for one invocation.
@@ -31,6 +32,9 @@ type Options struct {
 	// Dir must name an existing disk directory, which is also the FS root.
 	Dir string
 	FS  FileSystem
+	// FileConcurrency limits concurrent workspace filesystem calls. Zero uses
+	// 8. Set it to 1 for a filesystem that cannot handle concurrent calls.
+	FileConcurrency int
 	// Getenv reads only the host program's supplied environment. A nil
 	// function means an empty environment. Currently only CREGHT_WEB_HOST
 	// is used, to override the editor URL.

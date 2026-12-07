@@ -22,15 +22,19 @@ func (s *Syncer) Plan(ctx context.Context, allowDelete bool) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	return Plan{store: s.store, root: s.dir, ctx: planCtx, remote: s.currentRemoteFileSnapshot()}, nil
+	return Plan{store: s.store.WithContext(ctx), root: s.dir, ctx: planCtx, remote: s.currentRemoteFileSnapshot()}, nil
 }
 
 // HasConflicts reports whether push would refuse to run.
 func (p Plan) HasConflicts() bool { return p.ctx.plan.hasConflicts() }
 
 // Result is the plan in diff --json form.
-func (p Plan) Result() DiffResult {
-	return diffResult(p.ctx.plan, p.store.ConflictJSONDetails(p.root, p.ctx, p.remote))
+func (p Plan) Result() (DiffResult, error) {
+	details, err := p.store.conflictJSONDetails(p.root, p.ctx, p.remote)
+	if err != nil {
+		return DiffResult{}, err
+	}
+	return diffResult(p.ctx.plan, details), nil
 }
 
 // LocalChanges are the changes push would make.
@@ -70,9 +74,10 @@ type conflictJSONDetail struct {
 
 // conflictJSONDetails computes per-conflict detail for diff --json from the
 // plan context and the current remote snapshot.
-func (store Storage) ConflictJSONDetails(root string, planCtx syncPlanContext, remote map[string]SnapshotEntry) map[string]conflictJSONDetail {
-	details := map[string]conflictJSONDetail{}
-	for _, c := range planCtx.plan.Conflicts {
+func (store Storage) conflictJSONDetails(root string, planCtx syncPlanContext, remote map[string]SnapshotEntry) (map[string]conflictJSONDetail, error) {
+	conflicts := planCtx.plan.Conflicts
+	results := make([]conflictJSONDetail, len(conflicts))
+	err := forFiles(store, conflicts, func(store Storage, i int, c PlanConflict) error {
 		detail := conflictJSONDetail{reason: c.Reason}
 		base, baseOK := planCtx.state.Files[c.Path]
 		local, localOK := planCtx.localFiles[c.Path]
@@ -85,9 +90,17 @@ func (store Storage) ConflictJSONDetails(root string, planCtx syncPlanContext, r
 				detail.autoMergeable = &clean
 			}
 		}
-		details[c.Path] = detail
+		results[i] = detail
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	return details
+	details := make(map[string]conflictJSONDetail, len(conflicts))
+	for i, conflict := range conflicts {
+		details[conflict.Path] = results[i]
+	}
+	return details, nil
 }
 
 func diffResult(plan syncPlan, conflictDetails map[string]conflictJSONDetail) DiffResult {

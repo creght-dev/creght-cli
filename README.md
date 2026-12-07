@@ -826,8 +826,10 @@ The package reads and writes the same workspace format as the CLI, so the two
 can take turns on one directory. It never starts a process and never touches the
 CLI's `config.json`: the token function is called before every request, so a
 caller that refreshes its own OAuth token always sends the current one. A 401
-matches `sitesync.ErrUnauthorized`. See the package documentation for every
-option and result field.
+matches `sitesync.ErrUnauthorized`. Set `sitesync.Options.FileConcurrency` to
+control workspace I/O during pull, diff and push. Zero uses eight concurrent
+calls, and one uses serial I/O. The standalone CLI uses the same default. See
+the package documentation for every option and result field.
 
 ## Commands
 
@@ -913,9 +915,9 @@ code := creghtcli.Run(ctx, []string{"pull", "--site_id=project/site"}, creghtcli
 
 `Run(ctx context.Context, args []string, opts Options) (exitCode int)` returns
 `0` on success and `1` on error. Command errors go to `Stderr`. Nil output
-streams discard output, and nil `Stdin` is empty. The context applies to
-backend requests. Bind it to your filesystem adapter if its operations need
-the same cancellation signal.
+streams discard output, and nil `Stdin` is empty. Cancellation stops backend
+requests and queued filesystem work. The CLI waits for in-flight filesystem
+calls to return. Bind the context to your adapter if it can cancel those calls.
 
 - `APIHost` is the deployment's absolute HTTP(S) URL. Supply the current user's
   `Token` for that deployment. The token stays in memory for the invocation.
@@ -926,6 +928,9 @@ the same cancellation signal.
   `--dir` values resolve from `Dir`. With no `FS`, set `Dir` to an existing local
   directory. The CLI opens it as both the working directory and the root of
   the disk filesystem.
+- `FileConcurrency` bounds workspace filesystem calls within an invocation.
+  Zero uses eight concurrent calls. Set it to one if the adapter requires
+  serial calls.
 - `Getenv func(string) string` supplies the command environment. Currently only
   `CREGHT_WEB_HOST` is consulted, for editor links. Authentication always uses
   the explicit options. Embedded HTTP requests use a direct connection and
@@ -952,8 +957,10 @@ Paths are slash-separated and relative to the filesystem root, represented by
 immediate children. `MkdirAll` succeeds for existing directories. `Remove`
 deletes one file or empty directory. A successful write must be visible to
 subsequent reads. Confine all operations and symlink resolution to the supplied
-filesystem root. Object stores can treat permission bits as advisory. Use a
-separate filesystem scope for each tenant. Runs can execute concurrently.
+filesystem root. Adapters used with concurrent I/O must support overlapping
+calls, including calls to `MkdirAll` for the same directory. Object stores can
+treat permission bits as advisory. Use a separate filesystem scope for each
+tenant. Runs can execute concurrently.
 Serialize edits and sync commands that share a workspace, including runs in
 different processes.
 

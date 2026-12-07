@@ -3,11 +3,14 @@ package workspace
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/creght-dev/creght-cli/internal/creght"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/creght-dev/creght-cli/internal/creght"
 )
 
 const StateDirName = ".creght"
@@ -84,26 +87,38 @@ func baseObjectPath(root string, hash string) string {
 // from a previous state) are skipped; their blob is either already stored or
 // simply unavailable.
 func (store Storage) writeBaseObjects(root string, files map[string]SnapshotEntry) error {
-	for _, file := range files {
-		if file.Hash == "" {
-			continue
-		}
-		path := baseObjectPath(root, file.Hash)
-		if _, err := store.Stat(path); err == nil {
-			continue
-		}
-		hash, err := QetagHash([]byte(file.Body))
-		if err != nil || hash != file.Hash {
-			continue
-		}
-		if err := store.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return fmt.Errorf("create base dir: %w", err)
-		}
-		if err := store.WriteFile(path, []byte(file.Body), 0o644); err != nil {
-			return fmt.Errorf("write base object %s: %w", file.Hash, err)
+	// Several paths can share a blob. Give that hash a single job so workers
+	// never write the same object concurrently.
+	byHash := make(map[string][]SnapshotEntry, len(files))
+	for path, file := range files {
+		if file.Hash != "" {
+			file.Path = path
+			byHash[file.Hash] = append(byHash[file.Hash], file)
 		}
 	}
-	return nil
+	return forFiles(store, slices.Sorted(maps.Keys(byHash)), func(store Storage, _ int, hash string) error {
+		group := byHash[hash]
+		path := baseObjectPath(root, hash)
+		if _, err := store.Stat(path); err == nil {
+			return nil
+		} else if !isNotExist(err) {
+			return fmt.Errorf("check base object %s for %s: %w", hash, group[0].Path, err)
+		}
+		for _, file := range group {
+			body := []byte(file.Body)
+			if actual, err := QetagHash(body); err != nil || actual != hash {
+				continue
+			}
+			if err := store.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return fmt.Errorf("create base dir for %s: %w", file.Path, err)
+			}
+			if err := store.WriteFile(path, body, 0o644); err != nil {
+				return fmt.Errorf("write base object %s for %s: %w", hash, file.Path, err)
+			}
+			break
+		}
+		return nil
+	})
 }
 
 // readBaseObject returns the stored base content for a hash, if present.
@@ -121,23 +136,25 @@ func (store Storage) ReadBaseObject(root string, hash string) (string, bool) {
 }
 
 // gcBaseObjects removes base objects no longer referenced by the state.
-func (store Storage) gcBaseObjects(root string, files map[string]StateEntry) {
+func (store Storage) gcBaseObjects(root string, files map[string]StateEntry) error {
 	referenced := map[string]struct{}{}
 	for _, entry := range files {
 		referenced[entry.Hash] = struct{}{}
 	}
 	entries, err := store.ReadDir(filepath.Join(root, StateDirName, BaseDirName))
 	if err != nil {
-		return
+		return store.context().Err()
 	}
+	var stale []string
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		if _, ok := referenced[entry.Name()]; !ok {
-			_ = store.Remove(baseObjectPath(root, entry.Name()))
+		if _, ok := referenced[entry.Name()]; !ok && !entry.IsDir() {
+			stale = append(stale, entry.Name())
 		}
 	}
+	return forFiles(store, stale, func(store Storage, _ int, hash string) error {
+		_ = store.Remove(baseObjectPath(root, hash))
+		return nil
+	})
 }
 
 func (store Storage) LoadWorkspaceState(root string) (WorkspaceState, bool, error) {
@@ -249,8 +266,7 @@ func (store Storage) SaveWorkspaceState(root string, siteID string, apiHost stri
 	if err := store.writeBaseObjects(root, files); err != nil {
 		return err
 	}
-	store.gcBaseObjects(root, state.Files)
-	return nil
+	return store.gcBaseObjects(root, state.Files)
 }
 
 // dropStateFileEntry removes one file's base entry after its remote copy is
@@ -273,8 +289,7 @@ func (store Storage) DropStateFileEntry(root string, remotePath string) error {
 	if err := store.WriteFile(StatePath(root), append(body, '\n'), 0o644); err != nil {
 		return fmt.Errorf("write state: %w", err)
 	}
-	store.gcBaseObjects(root, state.Files)
-	return nil
+	return store.gcBaseObjects(root, state.Files)
 }
 
 // putStateFileEntry updates the base state for a single file (used by
@@ -334,11 +349,15 @@ func RemoteFileSnapshot(files []creght.File) map[string]SnapshotEntry {
 }
 
 func (store Storage) LocalFileSnapshot(root string) (map[string]SnapshotEntry, error) {
-	out := map[string]SnapshotEntry{}
-	err := store.WalkWorkspaceFiles(root, func(path string) error {
+	paths, err := store.workspaceFilePaths(root)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]SnapshotEntry, len(paths))
+	err = forFiles(store, paths, func(store Storage, i int, path string) error {
 		body, err := store.ReadFile(path)
 		if err != nil {
-			return err
+			return fmt.Errorf("read %s: %w", path, err)
 		}
 		if !IsUTF8FileBody(body) {
 			return nil
@@ -349,13 +368,19 @@ func (store Storage) LocalFileSnapshot(root string) (map[string]SnapshotEntry, e
 		}
 		hash, err := QetagHash(body)
 		if err != nil {
-			return err
+			return fmt.Errorf("hash %s: %w", path, err)
 		}
-		out[remotePath] = SnapshotEntry{Path: remotePath, Hash: hash, Body: string(body)}
+		entries[i] = SnapshotEntry{Path: remotePath, Hash: hash, Body: string(body)}
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	out := make(map[string]SnapshotEntry, len(entries))
+	for _, entry := range entries {
+		if entry.Path != "" {
+			out[entry.Path] = entry
+		}
 	}
 	return out, nil
 }

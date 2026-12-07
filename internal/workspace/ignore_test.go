@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -210,7 +211,7 @@ func TestCollectLocalSnapshotActionsPreservesIgnoredRemoteFiles(t *testing.T) {
 			"/generated/remote.txt": {Path: "/generated/remote.txt", Hash: "remote-hash"},
 		},
 	}
-	actions, err := s.collectLocalSnapshotActions()
+	actions, err := s.collectLocalSnapshotActions(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

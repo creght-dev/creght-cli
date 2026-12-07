@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
@@ -23,7 +24,23 @@ type FileSystem interface {
 // Storage routes workspace I/O to an injected filesystem. Its zero value uses
 // native paths and the local disk, preserving the standalone CLI's behavior.
 type Storage struct {
-	FS FileSystem
+	FS              FileSystem
+	FileConcurrency int
+	ctx             context.Context
+}
+
+// WithContext scopes subsequent operations to ctx without changing the
+// configured filesystem or concurrency limit.
+func (s Storage) WithContext(ctx context.Context) Storage {
+	s.ctx = ctx
+	return s
+}
+
+func (s Storage) context() context.Context {
+	if s.ctx == nil {
+		return context.Background()
+	}
+	return s.ctx
 }
 
 // LocalPath converts a portable rooted filesystem name to a native relative path.
@@ -52,6 +69,9 @@ func (s Storage) Abs(name string) (string, error) {
 }
 
 func (s Storage) ReadFile(name string) ([]byte, error) {
+	if err := s.context().Err(); err != nil {
+		return nil, err
+	}
 	if s.FS == nil {
 		return os.ReadFile(name)
 	}
@@ -63,6 +83,9 @@ func (s Storage) ReadFile(name string) ([]byte, error) {
 }
 
 func (s Storage) WriteFile(name string, data []byte, perm fs.FileMode) error {
+	if err := s.context().Err(); err != nil {
+		return err
+	}
 	if s.FS == nil {
 		return os.WriteFile(name, data, perm)
 	}
@@ -74,6 +97,9 @@ func (s Storage) WriteFile(name string, data []byte, perm fs.FileMode) error {
 }
 
 func (s Storage) ReadDir(name string) ([]fs.DirEntry, error) {
+	if err := s.context().Err(); err != nil {
+		return nil, err
+	}
 	if s.FS == nil {
 		return os.ReadDir(name)
 	}
@@ -85,6 +111,9 @@ func (s Storage) ReadDir(name string) ([]fs.DirEntry, error) {
 }
 
 func (s Storage) Stat(name string) (fs.FileInfo, error) {
+	if err := s.context().Err(); err != nil {
+		return nil, err
+	}
 	if s.FS == nil {
 		return os.Stat(name)
 	}
@@ -96,6 +125,9 @@ func (s Storage) Stat(name string) (fs.FileInfo, error) {
 }
 
 func (s Storage) MkdirAll(name string, perm fs.FileMode) error {
+	if err := s.context().Err(); err != nil {
+		return err
+	}
 	if s.FS == nil {
 		return os.MkdirAll(name, perm)
 	}
@@ -107,6 +139,9 @@ func (s Storage) MkdirAll(name string, perm fs.FileMode) error {
 }
 
 func (s Storage) Remove(name string) error {
+	if err := s.context().Err(); err != nil {
+		return err
+	}
 	if s.FS == nil {
 		return os.Remove(name)
 	}
@@ -118,6 +153,9 @@ func (s Storage) Remove(name string) error {
 }
 
 func (s Storage) mkdirTemp(dir string, prefix string) (string, error) {
+	if err := s.context().Err(); err != nil {
+		return "", err
+	}
 	if s.FS == nil {
 		return os.MkdirTemp(dir, prefix)
 	}
@@ -126,8 +164,16 @@ func (s Storage) mkdirTemp(dir string, prefix string) (string, error) {
 }
 
 func (s Storage) walkDir(root string, fn fs.WalkDirFunc) error {
+	if err := s.context().Err(); err != nil {
+		return err
+	}
 	if s.FS == nil {
-		return filepath.WalkDir(root, fn)
+		return filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+			if canceled := s.context().Err(); canceled != nil {
+				return canceled
+			}
+			return fn(name, entry, err)
+		})
 	}
 	info, err := s.Stat(root)
 	if err != nil {

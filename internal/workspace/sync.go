@@ -5,11 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"github.com/creght-dev/creght-cli/internal/creght"
 	"io"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/creght-dev/creght-cli/internal/creght"
 )
 
 type Syncer struct {
@@ -96,8 +97,8 @@ func NewClientID() string {
 
 // requireWorkspace 校验 s.dir 是一个已 pull 的、属于目标站点的工作区。
 // push/sync/diff 不允许把任意目录隐式当作工作区（曾发生误从无关目录 push 导致整棵仓库被上传）。
-func (s *Syncer) requireWorkspace() error {
-	state, hasState, err := s.store.LoadWorkspaceState(s.dir)
+func (s *Syncer) requireWorkspace(store Storage) error {
+	state, hasState, err := store.LoadWorkspaceState(s.dir)
 	if err != nil {
 		return err
 	}
@@ -110,7 +111,7 @@ func (s *Syncer) requireWorkspace() error {
 	if strings.TrimSpace(state.SiteID) != "" && state.SiteID != s.siteRef() {
 		return fmt.Errorf("workspace state belongs to %s, not %s", state.SiteID, s.siteRef())
 	}
-	return s.store.RefuseSnapshotWorkspace(s.dir, "syncing")
+	return store.RefuseSnapshotWorkspace(s.dir, "syncing")
 }
 
 // FileChange is one change push made to the remote site.
@@ -140,11 +141,12 @@ func fileChanges(actions []localFileAction) []FileChange {
 // every local file that differs is uploaded and every remote file missing
 // locally is deleted, without a three-way check.
 func (s *Syncer) Push(ctx context.Context) (PushReport, error) {
-	if err := s.requireWorkspace(); err != nil {
+	store := s.store.WithContext(ctx)
+	if err := s.requireWorkspace(store); err != nil {
 		return PushReport{}, err
 	}
 
-	err := s.store.MkdirAll(s.dir, 0o755)
+	err := store.MkdirAll(s.dir, 0o755)
 	if err != nil {
 		return PushReport{}, fmt.Errorf("create local dir: %w", err)
 	}
@@ -159,7 +161,7 @@ func (s *Syncer) Push(ctx context.Context) (PushReport, error) {
 		return PushReport{}, err
 	}
 
-	return PushReport{Changes: fileChanges(actions)}, s.saveCurrentState()
+	return PushReport{Changes: fileChanges(actions)}, store.SaveWorkspaceState(s.dir, s.siteRef(), s.apiHost, s.currentRemoteFileSnapshot())
 }
 
 // PushSafe uploads local changes after a three-way comparison. Conflicted
@@ -182,7 +184,7 @@ func (s *Syncer) PushSafe(ctx context.Context, allowDelete bool, skipConflicts b
 	}
 	if !plan.hasChanges() {
 		PrintSyncPlan(s.out, plan, false)
-		if err := s.saveMergedState(planCtx); err != nil {
+		if err := s.saveMergedState(ctx, planCtx); err != nil {
 			return PushReport{}, err
 		}
 		return report, nil
@@ -194,7 +196,7 @@ func (s *Syncer) PushSafe(ctx context.Context, allowDelete bool, skipConflicts b
 	if err := s.refreshRemote(ctx); err != nil {
 		return report, err
 	}
-	if err := s.saveMergedState(planCtx); err != nil {
+	if err := s.saveMergedState(ctx, planCtx); err != nil {
 		return report, err
 	}
 	PrintSyncPlan(s.out, plan, false)
@@ -207,12 +209,13 @@ func (s *Syncer) PushSafe(ctx context.Context, allowDelete bool, skipConflicts b
 }
 
 func (s *Syncer) buildPlanContext(ctx context.Context, allowDelete bool) (syncPlanContext, error) {
-	err := s.store.MkdirAll(s.dir, 0o755)
+	store := s.store.WithContext(ctx)
+	err := store.MkdirAll(s.dir, 0o755)
 	if err != nil {
 		return syncPlanContext{}, fmt.Errorf("create local dir: %w", err)
 	}
 
-	state, hasState, err := s.store.LoadWorkspaceState(s.dir)
+	state, hasState, err := store.LoadWorkspaceState(s.dir)
 	if err != nil {
 		return syncPlanContext{}, err
 	}
@@ -226,7 +229,7 @@ func (s *Syncer) buildPlanContext(ctx context.Context, allowDelete bool) (syncPl
 	if strings.TrimSpace(state.SiteID) != "" && state.SiteID != s.siteRef() {
 		return syncPlanContext{}, fmt.Errorf("workspace state belongs to %s, not %s", state.SiteID, s.siteRef())
 	}
-	if err := s.store.RefuseSnapshotWorkspace(s.dir, "syncing"); err != nil {
+	if err := store.RefuseSnapshotWorkspace(s.dir, "syncing"); err != nil {
 		return syncPlanContext{}, err
 	}
 	if err := s.ensureIgnore(); err != nil {
@@ -238,7 +241,7 @@ func (s *Syncer) buildPlanContext(ctx context.Context, allowDelete bool) (syncPl
 		return syncPlanContext{}, err
 	}
 
-	localFiles, err := s.store.LocalFileSnapshot(s.dir)
+	localFiles, err := store.LocalFileSnapshot(s.dir)
 	if err != nil {
 		return syncPlanContext{}, err
 	}
@@ -292,7 +295,7 @@ func (s *Syncer) refreshRemote(ctx context.Context) error {
 }
 
 func (s *Syncer) syncLocalSnapshot(ctx context.Context) ([]localFileAction, error) {
-	actions, err := s.collectLocalSnapshotActions()
+	actions, err := s.collectLocalSnapshotActions(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +305,7 @@ func (s *Syncer) syncLocalSnapshot(ctx context.Context) ([]localFileAction, erro
 		return nil, nil
 	}
 
-	backupDir, err := s.backupDivergedRemoteFiles(actions)
+	backupDir, err := s.backupDivergedRemoteFiles(ctx, actions)
 	if err != nil {
 		return nil, err
 	}
@@ -332,8 +335,9 @@ func (s *Syncer) syncLocalSnapshot(ctx context.Context) ([]localFileAction, erro
 // backupDivergedRemoteFiles saves remote copies that the given actions will
 // overwrite or delete when the remote content diverged from the recorded base
 // — i.e. remote edits that exist nowhere locally and would otherwise be lost.
-func (s *Syncer) backupDivergedRemoteFiles(actions []localFileAction) (string, error) {
-	state, hasState, err := s.store.LoadWorkspaceState(s.dir)
+func (s *Syncer) backupDivergedRemoteFiles(ctx context.Context, actions []localFileAction) (string, error) {
+	store := s.store.WithContext(ctx)
+	state, hasState, err := store.LoadWorkspaceState(s.dir)
 	if err != nil {
 		return "", err
 	}
@@ -361,7 +365,7 @@ func (s *Syncer) backupDivergedRemoteFiles(actions []localFileAction) (string, e
 	if len(toBackup) == 0 {
 		return "", nil
 	}
-	return s.store.WriteBackupFiles(s.dir, "remote", toBackup)
+	return store.WriteBackupFiles(s.dir, "remote", toBackup)
 }
 
 // Dir is the workspace root, made absolute.
@@ -389,12 +393,8 @@ func (s *Syncer) currentIgnoredRemote() []string {
 	return append([]string(nil), s.ignoredRemote...)
 }
 
-func (s *Syncer) saveCurrentState() error {
-	return s.store.SaveWorkspaceState(s.dir, s.siteRef(), s.apiHost, s.currentRemoteFileSnapshot())
-}
-
-func (s *Syncer) saveMergedState(planCtx syncPlanContext) error {
-	return s.store.SaveWorkspaceState(
+func (s *Syncer) saveMergedState(ctx context.Context, planCtx syncPlanContext) error {
+	return s.store.WithContext(ctx).SaveWorkspaceState(
 		s.dir,
 		s.siteRef(),
 		s.apiHost,
@@ -419,30 +419,39 @@ func (s *Syncer) saveLocalBaseState() error {
 	)
 }
 
-func (s *Syncer) collectLocalSnapshotActions() ([]localFileAction, error) {
+func (s *Syncer) collectLocalSnapshotActions(ctx context.Context) ([]localFileAction, error) {
 	if err := s.ensureIgnore(); err != nil {
 		return nil, err
 	}
-	var actions []localFileAction
-	localPaths := map[string]struct{}{}
-	err := s.store.WalkWorkspaceFiles(s.dir, func(path string) error {
+	store := s.store.WithContext(ctx)
+	paths, err := store.workspaceFilePaths(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	remotePaths := make([]string, len(paths))
+	updates := make([]localFileAction, len(paths))
+	err = forFiles(store, paths, func(store Storage, i int, path string) error {
 		remotePath, err := LocalPathToRemote(s.dir, path)
 		if err != nil {
 			return err
 		}
-		localPaths[remotePath] = struct{}{}
-
-		action, changed, err := s.localFileAction(path)
-		if err != nil {
-			return err
-		}
+		remotePaths[i] = remotePath
+		action, changed, err := s.localFileAction(store, path, remotePath)
 		if changed {
-			actions = append(actions, action)
+			updates[i] = action
 		}
-		return nil
+		return err
 	})
 	if err != nil {
 		return nil, err
+	}
+	var actions []localFileAction
+	localPaths := make(map[string]struct{}, len(paths))
+	for i, path := range remotePaths {
+		localPaths[path] = struct{}{}
+		if updates[i].RemotePath != "" {
+			actions = append(actions, updates[i])
+		}
 	}
 
 	s.mu.Lock()
@@ -460,13 +469,8 @@ func (s *Syncer) collectLocalSnapshotActions() ([]localFileAction, error) {
 	return actions, nil
 }
 
-func (s *Syncer) localFileAction(localPath string) (localFileAction, bool, error) {
-	remotePath, err := LocalPathToRemote(s.dir, localPath)
-	if err != nil {
-		return localFileAction{}, false, err
-	}
-
-	bodyBytes, err := s.store.ReadFile(localPath)
+func (s *Syncer) localFileAction(store Storage, localPath, remotePath string) (localFileAction, bool, error) {
+	bodyBytes, err := store.ReadFile(localPath)
 	if err != nil {
 		return localFileAction{}, false, fmt.Errorf("read %s: %w", remotePath, err)
 	}

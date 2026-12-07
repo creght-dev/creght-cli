@@ -22,41 +22,74 @@ import (
 	"github.com/creght-dev/creght-cli/pkg/cli"
 )
 
-type memoryFS struct{ fstest.MapFS }
+type memoryFS struct {
+	mu    sync.RWMutex
+	files fstest.MapFS
+}
 
-func (m memoryFS) MkdirAll(name string, perm fs.FileMode) error {
+func (m *memoryFS) ReadFile(name string) ([]byte, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.files.ReadFile(name)
+}
+
+func (m *memoryFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.files.ReadDir(name)
+}
+
+func (m *memoryFS) Stat(name string) (fs.FileInfo, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.files.Stat(name)
+}
+
+func (m *memoryFS) MkdirAll(name string, perm fs.FileMode) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.mkdirAll(name, perm)
+}
+
+func (m *memoryFS) mkdirAll(name string, perm fs.FileMode) error {
 	if name == "." {
 		return nil
 	}
-	if entry := m.MapFS[name]; entry != nil {
+	if entry := m.files[name]; entry != nil {
 		if !entry.Mode.IsDir() {
 			return &fs.PathError{Op: "mkdir", Path: name, Err: fs.ErrExist}
 		}
 		return nil
 	}
-	if err := m.MkdirAll(path.Dir(name), perm); err != nil {
+	if err := m.mkdirAll(path.Dir(name), perm); err != nil {
 		return err
 	}
-	m.MapFS[name] = &fstest.MapFile{Mode: perm | fs.ModeDir}
+	m.files[name] = &fstest.MapFile{Mode: perm | fs.ModeDir}
 	return nil
 }
 
-func (m memoryFS) WriteFile(name string, data []byte, perm fs.FileMode) error {
-	if _, err := m.Stat(path.Dir(name)); err != nil {
+func (m *memoryFS) WriteFile(name string, data []byte, perm fs.FileMode) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if info, err := m.files.Stat(path.Dir(name)); err != nil {
 		return err
+	} else if !info.IsDir() {
+		return &fs.PathError{Op: "write", Path: name, Err: fs.ErrInvalid}
 	}
-	m.MapFS[name] = &fstest.MapFile{Data: bytes.Clone(data), Mode: perm}
+	m.files[name] = &fstest.MapFile{Data: bytes.Clone(data), Mode: perm}
 	return nil
 }
 
-func (m memoryFS) Remove(name string) error {
-	if _, err := m.Stat(name); err != nil {
+func (m *memoryFS) Remove(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.files.Stat(name); err != nil {
 		return err
 	}
-	if entries, err := m.ReadDir(name); err == nil && len(entries) != 0 {
+	if entries, err := m.files.ReadDir(name); err == nil && len(entries) != 0 {
 		return &fs.PathError{Op: "remove", Path: name, Err: fs.ErrInvalid}
 	}
-	delete(m.MapFS, name)
+	delete(m.files, name)
 	return nil
 }
 
@@ -174,7 +207,7 @@ func TestEmbeddedWorkspace(t *testing.T) {
 	remote := &fakeSite{token: "conversation-token", body: "base\n"}
 	server := httptest.NewServer(remote)
 	defer server.Close()
-	mem := memoryFS{fstest.MapFS{
+	mem := &memoryFS{files: fstest.MapFS{
 		"sites/mine/.creghtignore": {Data: []byte("AGENTS.md\n")},
 	}}
 	opts := cli.Options{
@@ -308,7 +341,7 @@ func TestConcurrentEmbeddedInvocations(t *testing.T) {
 		t.Run(tenant, func(t *testing.T) {
 			t.Parallel()
 			const file = "site" + siteFile
-			mem := memoryFS{fstest.MapFS{"site/.creghtignore": {Data: []byte("AGENTS.md\n")}}}
+			mem := &memoryFS{files: fstest.MapFS{"site/.creghtignore": {Data: []byte("AGENTS.md\n")}}}
 			opts := cli.Options{APIHost: server.URL, Token: tenant, FS: mem, Dir: "site"}
 			run(t, opts, 0, "pull", "--site_id=project/site")
 			body, err := mem.ReadFile(file)

@@ -49,17 +49,24 @@ type Options struct {
 	// Log receives the progress and plan lines the CLI prints (merged files,
 	// conflicts, "synced N files"). Nil discards them.
 	Log io.Writer
+	// FileConcurrency limits concurrent workspace filesystem calls during
+	// Pull, Diff and Push. Zero uses 8, and 1 runs transfers serially.
+	FileConcurrency int
 }
 
 // Client syncs workspaces against one Creght deployment.
 type Client struct {
-	host string
-	api  *creght.Client
-	log  io.Writer
+	host  string
+	api   *creght.Client
+	log   io.Writer
+	store workspace.Storage
 }
 
 // New returns a Client for opts.Host.
 func New(opts Options) (*Client, error) {
+	if opts.FileConcurrency < 0 {
+		return nil, errors.New("FileConcurrency must be non-negative")
+	}
 	host, err := workspace.SyncAPIHost(opts.Host)
 	if err != nil {
 		return nil, err
@@ -73,7 +80,10 @@ func New(opts Options) (*Client, error) {
 		log = io.Discard
 	}
 
-	return &Client{host: host, api: creght.NewClientWithTokenFunc(host, token), log: log}, nil
+	return &Client{
+		host: host, api: creght.NewClientWithTokenFunc(host, token), log: log,
+		store: workspace.Storage{FileConcurrency: opts.FileConcurrency},
+	}, nil
 }
 
 // Host is the canonical API host the client talks to.
@@ -196,7 +206,7 @@ func (c *Client) Pull(ctx context.Context, dir string, site Site, opts PullOptio
 		if opts.VersionNo < 0 {
 			return PullResult{}, fmt.Errorf("invalid VersionNo %d; expected a positive version number", opts.VersionNo)
 		}
-		snap, err := workspace.PullVersionSnapshot(ctx, c.api, site.ProjectID, site.SiteID, root, c.host, opts.VersionNo)
+		snap, err := c.store.PullVersionSnapshot(ctx, c.api, site.ProjectID, site.SiteID, root, c.host, opts.VersionNo)
 		if err != nil {
 			return PullResult{}, err
 		}
@@ -213,7 +223,7 @@ func (c *Client) Pull(ctx context.Context, dir string, site Site, opts PullOptio
 		}, nil
 	}
 
-	res, err := workspace.Pull(ctx, c.api, site.ProjectID, site.SiteID, root, c.host, workspace.PullOptions{
+	res, err := c.store.Pull(ctx, c.api, site.ProjectID, site.SiteID, root, c.host, workspace.PullOptions{
 		Force:          opts.Force,
 		SkipAgentsFile: opts.SkipAgentsFile,
 	}, c.log)
@@ -252,7 +262,7 @@ type DiffEntry = workspace.DiffEntry
 // base, without changing anything (creght diff --json). A conflict does not
 // make it fail; check DiffResult.HasConflicts.
 func (c *Client) Diff(ctx context.Context, dir string, opts DiffOptions) (DiffResult, error) {
-	syncer, err := c.syncer(dir)
+	syncer, err := c.syncer(ctx, dir)
 	if err != nil {
 		return DiffResult{}, err
 	}
@@ -260,7 +270,7 @@ func (c *Client) Diff(ctx context.Context, dir string, opts DiffOptions) (DiffRe
 	if err != nil {
 		return DiffResult{}, err
 	}
-	return plan.Result(), nil
+	return plan.Result()
 }
 
 // PushOptions are push's flags.
@@ -292,7 +302,7 @@ type PushResult struct {
 // when a file changed both locally and remotely since the last pull — pull
 // first to merge — unless SkipConflicts is set.
 func (c *Client) Push(ctx context.Context, dir string, opts PushOptions) (PushResult, error) {
-	syncer, err := c.syncer(dir)
+	syncer, err := c.syncer(ctx, dir)
 	if err != nil {
 		return PushResult{}, err
 	}
@@ -305,12 +315,15 @@ func (c *Client) Push(ctx context.Context, dir string, opts PushOptions) (PushRe
 	return PushResult{Changes: report.Changes, SkippedConflicts: report.SkippedConflicts}, err
 }
 
-func (c *Client) syncer(dir string) (*workspace.Syncer, error) {
+func (c *Client) syncer(ctx context.Context, dir string) (*workspace.Syncer, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	ws, err := OpenWorkspace(dir)
 	if err != nil {
 		return nil, err
 	}
-	return workspace.NewSyncer(c.api, ws.Site.ProjectID, ws.Site.SiteID, ws.Dir, c.host, c.log)
+	return c.store.WithContext(ctx).NewSyncer(c.api, ws.Site.ProjectID, ws.Site.SiteID, ws.Dir, c.host, c.log)
 }
 
 // Side picks which half of a conflict Resolve keeps.

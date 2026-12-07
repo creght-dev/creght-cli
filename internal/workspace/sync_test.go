@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -55,7 +56,7 @@ func TestCollectLocalSnapshotActions(t *testing.T) {
 		},
 	}
 
-	actions, err := s.collectLocalSnapshotActions()
+	actions, err := s.collectLocalSnapshotActions(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +124,7 @@ func TestCollectLocalSnapshotActionsIncludesBackendFiles(t *testing.T) {
 		},
 	}
 
-	actions, err := s.collectLocalSnapshotActions()
+	actions, err := s.collectLocalSnapshotActions(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

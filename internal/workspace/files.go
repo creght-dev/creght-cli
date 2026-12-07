@@ -2,12 +2,15 @@ package workspace
 
 import (
 	"fmt"
-	"github.com/creght-dev/creght-cli/internal/creght"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/creght-dev/creght-cli/internal/creght"
 )
 
 func RemotePathToLocal(root string, remotePath string) (string, error) {
@@ -146,6 +149,15 @@ func (store Storage) rejectLegacyFrontendLayout(root string, ignore *creghtIgnor
 	return nil
 }
 
+func (store Storage) workspaceFilePaths(root string) ([]string, error) {
+	var paths []string
+	err := store.WalkWorkspaceFiles(root, func(path string) error {
+		paths = append(paths, path)
+		return nil
+	})
+	return paths, err
+}
+
 func (store Storage) WriteRemoteFilesToWorkspace(root string, files []creght.File) error {
 	if err := store.MkdirAll(root, 0o755); err != nil {
 		return fmt.Errorf("create dir: %w", err)
@@ -155,28 +167,17 @@ func (store Storage) WriteRemoteFilesToWorkspace(root string, files []creght.Fil
 		return err
 	}
 
+	// The listing can contain multiple entries for a path. Use the last
+	// entry, as a sequential overwrite would.
+	byPath := map[string]SnapshotEntry{}
 	for _, file := range files {
-		if file.IsDir || ignore.Matches(file.Path) {
-			continue
-		}
-
-		localPath, err := store.RemotePathToLocal(root, file.Path)
-		if err != nil {
-			return err
-		}
-
-		err = store.MkdirAll(filepath.Dir(localPath), 0o755)
-		if err != nil {
-			return fmt.Errorf("create parent dir for %s: %w", file.Path, err)
-		}
-
-		err = store.WriteFile(localPath, []byte(file.Body), 0o644)
-		if err != nil {
-			return fmt.Errorf("write %s: %w", file.Path, err)
+		if !file.IsDir && !ignore.Matches(file.Path) {
+			byPath[file.Path] = SnapshotEntry{Path: file.Path, Body: file.Body}
 		}
 	}
-
-	return nil
+	return forFiles(store, slices.Sorted(maps.Keys(byPath)), func(store Storage, _ int, path string) error {
+		return store.WritePulledFile(root, byPath[path])
+	})
 }
 
 // ensurePulledAgentsFile 给本地 agent 生成一份 AGENTS.md，已有（本地或远端）就不动。
@@ -273,17 +274,20 @@ func (store Storage) WriteBackupFiles(root string, label string, files map[strin
 	if err != nil {
 		return "", fmt.Errorf("create backup dir: %w", err)
 	}
-	for path, body := range files {
+	if err := forFiles(store, slices.Sorted(maps.Keys(files)), func(store Storage, _ int, path string) error {
 		localPath, err := store.RemotePathToLocal(dir, path)
 		if err != nil {
-			return "", err
+			return err
 		}
 		if err := store.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
-			return "", fmt.Errorf("create backup parent dir for %s: %w", path, err)
+			return fmt.Errorf("create backup parent dir for %s: %w", path, err)
 		}
-		if err := store.WriteFile(localPath, []byte(body), 0o644); err != nil {
-			return "", fmt.Errorf("write backup %s: %w", path, err)
+		if err := store.WriteFile(localPath, []byte(files[path]), 0o644); err != nil {
+			return fmt.Errorf("write backup %s: %w", path, err)
 		}
+		return nil
+	}); err != nil {
+		return "", err
 	}
 	return dir, nil
 }

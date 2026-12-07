@@ -38,6 +38,7 @@ type PullResult struct {
 // workspace of the same site), three-way against the recorded base, and records
 // the new base. apiHost is stamped on a workspace that has none recorded.
 func (store Storage) Pull(ctx context.Context, client *creght.Client, projectID string, siteID string, dir string, apiHost string, opts PullOptions, out io.Writer) (PullResult, error) {
+	store = store.WithContext(ctx)
 	if out == nil {
 		out = io.Discard
 	}
@@ -162,27 +163,25 @@ func (store Storage) SafePullWorkspace(root string, siteID string, apiHost strin
 		return outcome, err
 	}
 
-	for _, entry := range filePlan.Writes {
-		if err := store.WritePulledFile(root, entry); err != nil {
+	// Keep the phases in order. A failed worktree write must prevent every
+	// subsequent phase, including updating state and writing base objects.
+	for _, entries := range [][]SnapshotEntry{filePlan.Writes, filePlan.CleanMerges, filePlan.ConflictWrites} {
+		if err := forFiles(store, entries, func(store Storage, _ int, entry SnapshotEntry) error {
+			return store.WritePulledFile(root, entry)
+		}); err != nil {
 			return outcome, err
 		}
 	}
 	for _, entry := range filePlan.CleanMerges {
-		if err := store.WritePulledFile(root, entry); err != nil {
-			return outcome, err
-		}
 		outcome.merged = append(outcome.merged, entry.Path)
 	}
 	for _, entry := range filePlan.ConflictWrites {
-		if err := store.WritePulledFile(root, entry); err != nil {
-			return outcome, err
-		}
 		outcome.conflicted = append(outcome.conflicted, entry.Path)
 	}
-	for _, path := range filePlan.Deletes {
-		if err := store.deletePulledFile(root, path); err != nil {
-			return outcome, err
-		}
+	if err := forFiles(store, filePlan.Deletes, func(store Storage, _ int, path string) error {
+		return store.deletePulledFile(root, path)
+	}); err != nil {
+		return outcome, err
 	}
 	if err := store.SaveWorkspaceState(root, siteID, apiHost, remoteFiles); err != nil {
 		return outcome, err
