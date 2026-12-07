@@ -492,6 +492,7 @@ func printFuncUsage() {
 
 Usage:
   creght func run --site_id=<project_id>/<site_id> --key=<key-or-key.method> [--method=<method>] [--input=./input.json] [--timeout_ms=3000]
+  creght func logs [--key=<key>] [--only_error] [--limit=20] [--console] [--json]   List recent Func runs
 
 Notes:
   Create, update, rename, and delete Func code through backend/func files and

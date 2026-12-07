@@ -158,16 +158,6 @@ func runEnvList(ctx context.Context, args []string) error {
 	return tw.Flush()
 }
 
-// oneLine keeps a table cell on one line and within width runes.
-func oneLine(s string, width int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	rs := []rune(s)
-	if len(rs) > width {
-		return string(rs[:width-1]) + "…"
-	}
-	return s
-}
-
 func runEnvSet(ctx context.Context, args []string) error {
 	r := invocationFor(ctx)
 	args = expandEnvFileShorthand(args)
@@ -333,25 +323,6 @@ func expandEnvFileShorthand(args []string) []string {
 		out = append(out, a)
 	}
 	return out
-}
-
-// parseInterspersed parses flags that may come before, between or after the
-// positional arguments (creght env set NAME --body x, creght domain add d
-// --primary), which the standard flag package stops at the first positional
-// for. It returns the positionals in order.
-func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
-	var positionals []string
-	for {
-		if err := fs.Parse(args); err != nil {
-			return nil, err
-		}
-		rest := fs.Args()
-		if len(rest) == 0 {
-			return positionals, nil
-		}
-		positionals = append(positionals, rest[0])
-		args = rest[1:]
-	}
 }
 
 type dotenvEntry struct {

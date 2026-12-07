@@ -353,6 +353,10 @@ the workspace copy. Inside a pulled workspace, --site_id is optional.`),
 	root.AddCommand(domainCommand(ctx, rawArgs))
 	root.AddCommand(envCommand(ctx, rawArgs))
 	root.AddCommand(uploadCommand(ctx, rawArgs))
+	root.AddCommand(redirectCommand(ctx, rawArgs))
+	root.AddCommand(statsCommand(ctx, rawArgs))
+	root.AddCommand(authCommand(ctx, rawArgs))
+	root.AddCommand(siteCommand(ctx, rawArgs))
 	root.AddCommand(legacyCommand(ctx, rawArgs, []string{"export"}, "export <project_id>", "Download a project as a package to move it to another Creght deployment.", runExport, func(flags *pflag.FlagSet) {
 		flags.String("out", "", "Output file (default <project_id>-<time>.creght.zip).")
 		flags.String("with", "", "Optional data to include: members,form_logs.")
@@ -667,6 +671,7 @@ func projectCommand(ctx context.Context, rawArgs []string) *cobra.Command {
 	create := legacyCommand(ctx, rawArgs, []string{"project", "create"}, "create", "Create a project.", runProjectCreate, addProjectCreateFlags)
 	cmd.AddCommand(list)
 	cmd.AddCommand(create)
+	cmd.AddCommand(projectRenameCommand(ctx, rawArgs))
 	return cmd
 }
 
@@ -952,12 +957,13 @@ has_more is true when more records match than were returned: page with
 func funcCommand(ctx context.Context, rawArgs []string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "func",
-		Short: "Run project Func backend code with sample input.",
+		Short: "Run project Func backend code with sample input, or read its run logs.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runFunc(ctx, originalArgsAfter(rawArgs, []string{"func"}))
 		},
 	}
 	cmd.AddCommand(legacyCommandPass(ctx, rawArgs, []string{"func"}, "run", "Run a project Func with sample input.", runFunc, addFuncRunFlags))
+	cmd.AddCommand(funcLogsCommand(ctx, rawArgs))
 	return cmd
 }
 
