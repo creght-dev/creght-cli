@@ -54,8 +54,10 @@ type Options struct {
 	// 8. Set it to 1 for a filesystem that cannot handle concurrent calls.
 	FileConcurrency int
 	// Getenv reads only the host program's supplied environment. A nil
-	// function means an empty environment. Currently only CREGHT_WEB_HOST
-	// is used, to override the editor URL.
+	// function means an empty environment. CREGHT_WEB_HOST overrides the
+	// editor URL; CREGHT_AGENT ("name" or "name/version") and
+	// CREGHT_AGENT_HOST label the requests with the agent and app driving
+	// this run (see "Client Headers" in the README).
 	Getenv func(string) string
 	// AllowPublish enables publish and version publish for this invocation.
 	AllowPublish bool

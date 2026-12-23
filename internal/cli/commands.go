@@ -47,6 +47,9 @@ func Run(ctx context.Context, args []string) error {
 	// process start clean.
 	targetWorkspaceDir = ""
 	resetTokenCommandCache()
+	// Label every request of this run with the CLI version and the local
+	// agent driving it (see agent.go).
+	setStandaloneClientInfo(args)
 
 	ctx = context.WithValue(ctx, invocationKey{}, invocationFor(ctx))
 	cmd := newRootCommand(ctx, args)

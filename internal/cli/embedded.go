@@ -128,6 +128,7 @@ func runEmbedded(ctx context.Context, args []string, opts EmbeddedOptions) error
 	opts.APIHost = host
 	run.client = creght.NewEmbeddedClient(host, opts.Token, embeddedTransport)
 	run.client.SetAuthHint(authHint(Config{APIHost: host, TokenSource: tokenSourceEmbedded}))
+	run.client.SetClientInfo(embeddedClientInfo(args, opts.Getenv))
 
 	ctx = context.WithValue(ctx, invocationKey{}, run)
 	cmd := newRootCommand(ctx, args)

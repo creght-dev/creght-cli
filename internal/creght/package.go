@@ -69,6 +69,7 @@ func (c *Client) ExportProjectPackage(ctx context.Context, projectID string, sit
 	if err != nil {
 		return 0, err
 	}
+	c.setClientHeaders(req)
 	if err := c.setAuth(ctx, req); err != nil {
 		return 0, err
 	}
@@ -134,6 +135,7 @@ func (c *Client) ImportProjectPackage(ctx context.Context, fileName string, pkg 
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	req.Header.Set("Accept", "application/json")
+	c.setClientHeaders(req)
 	if err := c.setAuth(ctx, req); err != nil {
 		return nil, err
 	}

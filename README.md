@@ -144,6 +144,40 @@ creght logout
 
 Logging out never moves the default API host, not even when the default is the host being logged out of: the next command still talks to that host and asks you to run `creght login`. The config file is deleted only when no token is left and the default is the built-in one.
 
+## Client Headers
+
+Every request to the Creght backend says which program sent it, so the
+platform can tell a CLI push from an editor save and see which coding agents
+people use with the CLI:
+
+| Header | Example | Meaning |
+| --- | --- | --- |
+| `User-Agent` | `creght-cli/0.32.0 (darwin; arm64)` | CLI version, OS and CPU |
+| `X-Creght-Client` | `cli/0.32.0` | `cli` or `cli-embedded` (pkg/cli in a host program) |
+| `X-Creght-Agent` | `claude-code` | The coding agent running the command, when one is detected |
+| `X-Creght-Agent-Host` | `vscode` | The app the command runs in (`gerdr`, `cursor-ide`, `iterm`, `ci`...) |
+| `X-Creght-Agent-Source` | `env` | How the agent was found: `explicit`, `env` or `process` |
+| `X-Creght-Tty` | `0` | Whether stdin is a terminal |
+| `X-Creght-Command` | `push` | The top-level command |
+| `X-Creght-Invocation` | random hex | One id per command run, shared by all its requests |
+
+Only these labels are sent. The CLI reads the variables coding agents set for
+the commands they run (for example `CLAUDECODE`, `CODEX_SANDBOX`,
+`CURSOR_AGENT`, `GEMINI_CLI`) and the names of its parent processes, and never
+sends environment values, paths or command lines.
+
+A program that runs `creght` for an agent can name it explicitly, which wins
+over detection:
+
+```bash
+CREGHT_AGENT=my-agent/1.4.0 creght push
+```
+
+The value is `name` or `name/version`, lowercase letters, digits, `.`, `_` and
+`-`, up to 40 characters each; anything else is ignored. The embedded CLI
+(`pkg/cli`) does no detection: it reads `CREGHT_AGENT` and
+`CREGHT_AGENT_HOST` from `Options.Getenv` only.
+
 ## API Host
 
 The host a command talks to is resolved most-specific-first:

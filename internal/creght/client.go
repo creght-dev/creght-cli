@@ -24,7 +24,9 @@ type Client struct {
 	// authHint is appended to a 401, naming where the rejected token came from
 	// and what fixes it. See SetAuthHint.
 	authHint string
-	http     *http.Client
+	// info labels every request with the program that sent it. See ClientInfo.
+	info ClientInfo
+	http *http.Client
 }
 
 // ErrUnauthorized matches (via errors.Is) any error from a request the backend
@@ -59,6 +61,7 @@ func NewClient(baseURL string, token string) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		token:   strings.TrimSpace(token),
+		info:    currentDefaultClientInfo(),
 		http: &http.Client{
 			Timeout: 30 * time.Second,
 		},
@@ -166,6 +169,7 @@ func (c *Client) do(ctx context.Context, method string, path string, query url.V
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	c.setClientHeaders(req)
 	if err := c.setAuth(ctx, req); err != nil {
 		return err
 	}
@@ -229,6 +233,7 @@ func (c *Client) doRaw(ctx context.Context, method string, path string, query ur
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	c.setClientHeaders(req)
 	if err := c.setAuth(ctx, req); err != nil {
 		return nil, 0, err
 	}
