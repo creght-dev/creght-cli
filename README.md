@@ -163,8 +163,11 @@ people use with the CLI:
 
 Only these labels are sent. The CLI reads the variables coding agents set for
 the commands they run (for example `CLAUDECODE`, `CODEX_SANDBOX`,
-`CURSOR_AGENT`, `GEMINI_CLI`) and the names of its parent processes, and never
-sends environment values, paths or command lines.
+`CURSOR_AGENT`, `GEMINI_CLI`, `ANTIGRAVITY_AGENT`, `WORKBUDDY_APP_NAME`,
+`CODEBUDDY_HOST`) and the names of its parent processes. If no specific agent
+variable matches, the CLI checks `AI_AGENT` and then `GERDR_NATIVE_SESSION_ID`.
+Only sanitized agent labels and versions are included in the agent header.
+Paths, session IDs and command lines stay local.
 
 A program that runs `creght` for an agent can name it explicitly, which wins
 over detection:

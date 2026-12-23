@@ -25,7 +25,7 @@ import (
 type agentInfo struct {
 	// Name is the agent ("claude-code"), empty when none was detected.
 	Name string
-	// Version is set only when CREGHT_AGENT carried one.
+	// Version is the sanitized version supplied by the agent or an override.
 	Version string
 	// Host is the app the command ran inside ("gerdr", "vscode", "iterm").
 	Host string
@@ -52,7 +52,7 @@ func sanitizeAgentLabel(v string) string {
 	return v
 }
 
-// parseExplicitAgent reads CREGHT_AGENT, "name" or "name/version".
+// parseExplicitAgent reads CREGHT_AGENT or AI_AGENT, "name" or "name/version".
 func parseExplicitAgent(v string) (name, version string) {
 	name, version, _ = strings.Cut(strings.TrimSpace(v), "/")
 	return sanitizeAgentLabel(name), sanitizeAgentLabel(version)
@@ -65,26 +65,39 @@ var claudeEntrypointHosts = map[string]string{
 }
 
 // agentFromEnv applies the variables agents set for the shell commands they run.
-func agentFromEnv(getenv func(string) string) (name, host string) {
+func agentFromEnv(getenv func(string) string) agentInfo {
 	switch {
+	// WorkBuddy also exports CodeBuddy and Claude variables.
+	case getenv("WORKBUDDY_APP_NAME") != "" || getenv("WORKBUDDY_APP_VERSION") != "":
+		return agentInfo{Name: "workbuddy", Host: "workbuddy", Version: sanitizeAgentLabel(getenv("WORKBUDDY_APP_VERSION"))}
+	case getenv("CODEBUDDY_HOST") != "" || getenv("CODEBUDDY_PROJECT_DIR") != "":
+		return agentInfo{Name: "codebuddy"}
+	case getenv("ANTIGRAVITY_AGENT") != "" || getenv("ANTIGRAVITY_CONVERSATION_ID") != "":
+		return agentInfo{Name: "antigravity"}
 	case getenv("CLAUDECODE") != "" || getenv("CLAUDE_CODE_ENTRYPOINT") != "":
 		entry := strings.ToLower(getenv("CLAUDE_CODE_ENTRYPOINT"))
-		host = claudeEntrypointHosts[entry]
+		host := claudeEntrypointHosts[entry]
 		if host == "" && strings.HasPrefix(entry, "sdk") {
 			host = "sdk"
 		}
-		return "claude-code", host
+		return agentInfo{Name: "claude-code", Host: host}
 	case getenv("CODEX_SANDBOX") != "" || getenv("CODEX_SANDBOX_NETWORK_DISABLED") != "" ||
 		getenv("CODEX_THREAD_ID") != "" || getenv("CODEX_MANAGED_BY_NPM") != "" || getenv("CODEX_MANAGED_BY_BUN") != "":
-		return "codex", ""
+		return agentInfo{Name: "codex"}
 	case getenv("CURSOR_AGENT") != "":
-		return "cursor", ""
+		return agentInfo{Name: "cursor"}
 	case getenv("GEMINI_CLI") != "":
-		return "gemini-cli", ""
+		return agentInfo{Name: "gemini-cli"}
 	case getenv("OPENCODE") != "":
-		return "opencode", ""
+		return agentInfo{Name: "opencode"}
 	}
-	return "", ""
+	if name, version := parseExplicitAgent(getenv("AI_AGENT")); name != "" {
+		return agentInfo{Name: name, Version: version}
+	}
+	if getenv("GERDR_NATIVE_SESSION_ID") != "" {
+		return agentInfo{Name: "gerdr-agent"}
+	}
+	return agentInfo{}
 }
 
 // bundleHosts maps macOS bundle ids (from __CFBundleIdentifier or
@@ -149,6 +162,8 @@ func hostFromEnv(getenv func(string) string) string {
 
 // processAgents maps an executable's base name to an agent.
 var processAgents = map[string]string{
+	"agy":          "antigravity",
+	"antigravity":  "antigravity",
 	"claude":       "claude-code",
 	"codex":        "codex",
 	"cursor-agent": "cursor",
@@ -256,12 +271,12 @@ func detectAgent(getenv func(string) string, ancestors func() []procInfo) agentI
 		info.Name, info.Version, info.Source = name, version, "explicit"
 		return info
 	}
-	if name, host := agentFromEnv(getenv); name != "" {
-		info.Name, info.Source = name, "env"
-		if host != "" {
-			info.Host = host
+	if env := agentFromEnv(getenv); env.Name != "" {
+		env.Source = "env"
+		if env.Host == "" {
+			env.Host = info.Host
 		}
-		return info
+		return env
 	}
 	if ancestors == nil {
 		return info
