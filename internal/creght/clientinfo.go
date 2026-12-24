@@ -89,3 +89,9 @@ func (c *Client) setClientHeaders(req *http.Request) {
 		}
 	}
 }
+
+// DefaultClientInfo is what SetDefaultClientInfo set for this process: the
+// detected agent and so on. Embedded runs carry their own per client instead.
+func DefaultClientInfo() ClientInfo {
+	return currentDefaultClientInfo()
+}
