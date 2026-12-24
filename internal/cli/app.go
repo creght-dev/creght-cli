@@ -695,7 +695,7 @@ func runPublish(ctx context.Context, args []string) error {
 		return err
 	}
 
-	client, _, err := r.clientFromConfig()
+	client, cfg, err := r.clientFromConfig()
 	if err != nil {
 		return err
 	}
@@ -707,6 +707,11 @@ func runPublish(ctx context.Context, args []string) error {
 
 	printPublishResult(r.out, projectID, realSiteID, result, liveURLScheme(ctx, client))
 	printSSRCheck(r.out, result.SSRCheck)
+	if r.embedded == nil {
+		if hints, err := hintsPath(); err == nil {
+			printPublishNextSteps(r.out, hints, cfg.APIHost, projectID, result.Targets, defaultAgentName())
+		}
+	}
 	return nil
 }
 
