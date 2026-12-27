@@ -907,6 +907,37 @@ func (c *Client) AckS3FileUpload(ctx context.Context, id int64) error {
 	return c.do(ctx, http.MethodPost, "/api/u/file/ack_s3_upload", nil, map[string]int64{"id": id}, nil)
 }
 
+type PrivateFilePreUploadRequest struct {
+	FileName string `json:"file_name"`
+	Hash     string `json:"hash"`
+	Mimetype string `json:"mimetype"`
+	Size     int    `json:"size"`
+}
+
+type PrivateFilePreUploadResponse struct {
+	ID           string            `json:"id"`
+	Existed      bool              `json:"existed"`
+	PresignedURL string            `json:"presigned_url"`
+	PutHeaders   map[string]string `json:"put_headers"`
+}
+
+// PreUploadPrivateFile starts the upload of a file that has no public URL. The
+// returned id is what site code stores and signs with ctx.files.signUrls.
+func (c *Client) PreUploadPrivateFile(ctx context.Context, projectID string, siteID string, req PrivateFilePreUploadRequest) (PrivateFilePreUploadResponse, error) {
+	var ret PrivateFilePreUploadResponse
+	path := fmt.Sprintf("/api/u/project/%s/site/%s/private_file/pre_upload", url.PathEscape(projectID), url.PathEscape(siteID))
+	if err := c.do(ctx, http.MethodPost, path, nil, req, &ret); err != nil {
+		return PrivateFilePreUploadResponse{}, err
+	}
+	return ret, nil
+}
+
+// AckPrivateFile marks a private file as uploaded; the server checks that the object exists.
+func (c *Client) AckPrivateFile(ctx context.Context, projectID string, siteID string, id string) error {
+	path := fmt.Sprintf("/api/u/project/%s/site/%s/private_file/ack", url.PathEscape(projectID), url.PathEscape(siteID))
+	return c.do(ctx, http.MethodPost, path, nil, map[string]string{"id": id}, nil)
+}
+
 func contentRequestBody(content Content, publish bool) (map[string]any, error) {
 	bs, err := json.Marshal(content)
 	if err != nil {

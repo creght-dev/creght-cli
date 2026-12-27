@@ -26,6 +26,7 @@ func runUpload(ctx context.Context, args []string) error {
 	mimeType := fs.String("mimetype", "", "file MIME type")
 	cacheControl := fs.String("cache-control", "", "Cache-Control metadata for uploaded object")
 	noCompress := fs.Bool("no-compress", false, "upload images as they are")
+	private := fs.Bool("private", false, "upload as a private file and print its id")
 	jsonOut := fs.Bool("json", false, "print upload metadata as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -35,6 +36,9 @@ func runUpload(ctx context.Context, args []string) error {
 	}
 	if strings.TrimSpace(*filePath) == "" {
 		return fmt.Errorf("--file is required")
+	}
+	if *private && strings.TrimSpace(*cacheControl) != "" {
+		return fmt.Errorf("--cache-control does not apply to --private files; their links are signed per request")
 	}
 
 	projectID, realSiteID, err := parseSiteRef(*siteID)
@@ -76,6 +80,15 @@ func runUpload(ctx context.Context, args []string) error {
 	client, _, err := clientFromConfig()
 	if err != nil {
 		return err
+	}
+
+	if *private {
+		return uploadPrivateFile(ctx, client, projectID, realSiteID, creght.PrivateFilePreUploadRequest{
+			FileName: uploadName,
+			Hash:     hash,
+			Mimetype: resolvedMIME,
+			Size:     len(body),
+		}, body, *jsonOut)
 	}
 
 	pre, err := client.PreUploadSiteAsset(ctx, projectID, realSiteID, creght.AssetPreUploadRequest{
@@ -127,12 +140,39 @@ func runUpload(ctx context.Context, args []string) error {
 	return nil
 }
 
+func uploadPrivateFile(ctx context.Context, client *creght.Client, projectID, siteID string, req creght.PrivateFilePreUploadRequest, body []byte, jsonOut bool) error {
+	pre, err := client.PreUploadPrivateFile(ctx, projectID, siteID, req)
+	if err != nil {
+		return err
+	}
+	if pre.ID == "" {
+		return fmt.Errorf("private file id is empty")
+	}
+	if !pre.Existed {
+		if strings.TrimSpace(pre.PresignedURL) == "" {
+			return fmt.Errorf("upload presigned URL is empty")
+		}
+		if err := putPresignedObject(ctx, pre.PresignedURL, req.Mimetype, "", body); err != nil {
+			return err
+		}
+		if err := client.AckPrivateFile(ctx, projectID, siteID, pre.ID); err != nil {
+			return err
+		}
+	}
+	if jsonOut {
+		return printJSON(map[string]any{"id": pre.ID, "private": true, "existed": pre.Existed})
+	}
+	fmt.Println(pre.ID)
+	return nil
+}
+
 func printUploadUsage() {
 	fmt.Println(`creght upload
 
 Usage:
   creght upload --site_id=<project_id>/<site_id> --file=./image.png
   creght upload --site_id=<project_id>/<site_id> --file=./image.png --name=hero.png --json
+  creght upload --site_id=<project_id>/<site_id> --file=./contract.pdf --private
 
 Options:
   --file          Local file path to upload.
@@ -143,12 +183,18 @@ Options:
                   300 KB are re-encoded at the same dimensions when that makes
                   them clearly smaller; an opaque PNG may become a JPEG. Passing
                   --name or --mimetype turns this off too.
+  --private       Upload a file that must not be public. Prints a file id, not a URL.
   --json          Print upload metadata as JSON instead of only the public URL.
 
 The command uploads to the site's asset flow and prints the public file URL by
 default. Use that URL directly from site code. The JSON output adds file_path
 (the storage path behind the URL) and hash_exist (true when the same content was
-already uploaded and only the record was created).`)
+already uploaded and only the record was created).
+
+Without --private anyone who has the URL can open the file. For content behind
+a password, sign-in or payment use --private: the file has no public URL, and
+the site's Func exchanges the id for a short-lived link with
+ctx.files.signUrls([id]) after checking the visitor.`)
 }
 
 func formatUploadSize(n int) string {

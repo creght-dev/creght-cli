@@ -793,6 +793,7 @@ func uploadCommand(ctx context.Context, rawArgs []string) *cobra.Command {
 		flags.String("mimetype", "", "File MIME type.")
 		flags.String("cache-control", "", "Cache-Control metadata for uploaded object.")
 		flags.Bool("no-compress", false, "Upload images as they are instead of re-encoding large JPEG and PNG files.")
+		flags.Bool("private", false, "Upload a file that must not be public; prints a file id instead of a URL.")
 		flags.Bool("json", false, "Print upload metadata as JSON.")
 	},
 		withLong(`Upload a build-time local file (downloaded stock image, generated favicon,
@@ -810,9 +811,15 @@ together count towards the plan's storage. Compress videos before uploading.
 
 For assets created inside a Func at runtime (e.g. AI-generated images), use
 ctx.assets.upload({filename, mimeType, base64}) in the Func instead; persist the
-returned CDN URL/metadata, never base64 payloads.`),
+returned CDN URL/metadata, never base64 payloads.
+
+Uploaded assets are public to anyone with the URL. For content behind a
+password, sign-in or payment pass --private: the command prints a file id, and
+the site's Func turns it into a short-lived link with ctx.files.signUrls([id])
+after checking the visitor.`),
 		withExample(`  creght upload --site_id=<pid>/<sid> --file=./image.png
-  creght upload --site_id=<pid>/<sid> --file=./image.png --json`))
+  creght upload --site_id=<pid>/<sid> --file=./image.png --json
+  creght upload --site_id=<pid>/<sid> --file=./contract.pdf --private`))
 }
 
 func cmsCommand(ctx context.Context, rawArgs []string) *cobra.Command {
