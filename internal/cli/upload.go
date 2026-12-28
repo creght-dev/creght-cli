@@ -25,6 +25,7 @@ func runUpload(ctx context.Context, args []string) error {
 	name := fs.String("name", "", "uploaded file name")
 	mimeType := fs.String("mimetype", "", "file MIME type")
 	cacheControl := fs.String("cache-control", "", "Cache-Control metadata for uploaded object")
+	noCompress := fs.Bool("no-compress", false, "upload images as they are")
 	jsonOut := fs.Bool("json", false, "print upload metadata as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -54,6 +55,15 @@ func runUpload(ctx context.Context, args []string) error {
 		uploadName = filepath.Base(*filePath)
 	}
 	resolvedMIME := strings.TrimSpace(*mimeType)
+	originalSize := len(body)
+	// An explicit name or type is a promise about the result, so leave the file alone.
+	if !*noCompress && resolvedMIME == "" && strings.TrimSpace(*name) == "" {
+		if n, m, b, ok := compressImage(uploadName, body); ok {
+			fmt.Fprintf(os.Stderr, "Compressed %s: %s -> %s (%s). The local file is unchanged; use --no-compress to upload the original.\n",
+				uploadName, formatUploadSize(len(body)), formatUploadSize(len(b)), n)
+			uploadName, resolvedMIME, body = n, m, b
+		}
+	}
 	if resolvedMIME == "" {
 		resolvedMIME = detectMIMEType(*filePath, body)
 	}
@@ -92,12 +102,23 @@ func runUpload(ctx context.Context, args []string) error {
 		}
 	}
 
+	if pre.Storage != nil && strings.TrimSpace(pre.Storage.Notice) != "" {
+		fmt.Fprintln(os.Stderr, pre.Storage.Notice)
+	}
+
 	if *jsonOut {
-		return printJSON(map[string]any{
+		out := map[string]any{
 			"file_url":   pre.FileURL,
 			"file_path":  pre.FilePath,
 			"hash_exist": pre.HashExist,
-		})
+		}
+		if len(body) != originalSize {
+			out["size"], out["original_size"] = len(body), originalSize
+		}
+		if pre.Storage != nil {
+			out["storage"] = pre.Storage
+		}
+		return printJSON(out)
 	}
 	if strings.TrimSpace(pre.FileURL) != "" {
 		fmt.Println(pre.FileURL)
@@ -118,12 +139,23 @@ Options:
   --name          Optional uploaded file name. Defaults to the local base name.
   --mimetype      Optional MIME type. Defaults to file extension or content detection.
   --cache-control Optional Cache-Control metadata for the uploaded object.
+  --no-compress   Upload images as they are. By default JPEG and PNG files over
+                  300 KB are re-encoded at the same dimensions when that makes
+                  them clearly smaller; an opaque PNG may become a JPEG. Passing
+                  --name or --mimetype turns this off too.
   --json          Print upload metadata as JSON instead of only the public URL.
 
 The command uploads to the site's asset flow and prints the public file URL by
 default. Use that URL directly from site code. The JSON output adds file_path
 (the storage path behind the URL) and hash_exist (true when the same content was
 already uploaded and only the record was created).`)
+}
+
+func formatUploadSize(n int) string {
+	if n >= 1<<20 {
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	}
+	return fmt.Sprintf("%d KB", n>>10)
 }
 
 func detectMIMEType(path string, body []byte) string {
