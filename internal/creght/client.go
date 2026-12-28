@@ -562,6 +562,14 @@ type AssetPreUploadResponse struct {
 	FilePath     string `json:"file_path"`
 	FileURL      string `json:"file_url"`
 	ID           int64  `json:"id"`
+	// Storage is set once the project's file storage is nearly full.
+	Storage *AssetStorage `json:"storage,omitempty"`
+}
+
+type AssetStorage struct {
+	Used   int64  `json:"used"`
+	Limit  int64  `json:"limit"`
+	Notice string `json:"notice"`
 }
 
 func (c *Client) GetCMSCollectionList(ctx context.Context, projectID string, query url.Values) (ListResponse[ContentApp], error) {

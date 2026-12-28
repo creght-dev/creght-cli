@@ -814,6 +814,16 @@ Optional flags:
 creght upload --site_id=<project_id>/<site_id> --file=./image.png --name=hero.png --mimetype=image/png
 ```
 
+JPEG and PNG files over 300 KB are re-encoded before uploading when that makes
+them clearly smaller. Dimensions stay the same and the local file is not touched;
+an opaque PNG may become a JPEG, so use the printed URL as it is. Pass
+`--no-compress` to upload the original bytes (normal maps, data textures).
+Passing `--name` or `--mimetype` turns compression off too.
+
+A single file can be at most 50 MB unless the project's plan allows more, and all
+files together count towards the plan's storage. The command prints a notice to
+stderr once storage is 80% full, and fails when it is full.
+
 ## Push And Pull Boundary
 
 `push` is one-way:

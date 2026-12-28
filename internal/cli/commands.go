@@ -792,11 +792,21 @@ func uploadCommand(ctx context.Context, rawArgs []string) *cobra.Command {
 		flags.String("name", "", "Uploaded file name.")
 		flags.String("mimetype", "", "File MIME type.")
 		flags.String("cache-control", "", "Cache-Control metadata for uploaded object.")
+		flags.Bool("no-compress", false, "Upload images as they are instead of re-encoding large JPEG and PNG files.")
 		flags.Bool("json", false, "Print upload metadata as JSON.")
 	},
 		withLong(`Upload a build-time local file (downloaded stock image, generated favicon,
 mockup, texture, exported illustration) as a Creght-hosted asset. With --json
-the command prints {"file_url":"<cdn-url>"}.
+the command prints {"file_url":"<cdn-url>"}. Use the printed URL as it is: its
+extension can differ from the local file's.
+
+JPEG and PNG files over 300 KB are re-encoded first when that makes them clearly
+smaller. Dimensions never change and the local file is left alone; an opaque PNG
+may become a JPEG. Pass --no-compress for files whose exact pixels matter
+(normal maps, data textures).
+
+A single file can be at most 50 MB unless the plan allows more, and all files
+together count towards the plan's storage. Compress videos before uploading.
 
 For assets created inside a Func at runtime (e.g. AI-generated images), use
 ctx.assets.upload({filename, mimeType, base64}) in the Func instead; persist the
