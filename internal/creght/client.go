@@ -554,6 +554,8 @@ type AssetPreUploadRequest struct {
 	Size         int    `json:"size"`
 	From         string `json:"from,omitempty"`
 	CacheControl string `json:"cache_control,omitempty"`
+	// DeleteAfter is in seconds; 0 keeps the file.
+	DeleteAfter int `json:"delete_after,omitempty"`
 }
 
 type AssetPreUploadResponse struct {
@@ -564,6 +566,10 @@ type AssetPreUploadResponse struct {
 	ID           int64  `json:"id"`
 	// Storage is set once the project's file storage is nearly full.
 	Storage *AssetStorage `json:"storage,omitempty"`
+	// PutHeaders are signed headers the PUT must send besides Content-Type.
+	PutHeaders map[string]string `json:"put_headers"`
+	// DeleteAfter echoes the request. Servers that do not know the field leave it out.
+	DeleteAfter int `json:"delete_after"`
 }
 
 type AssetStorage struct {
@@ -912,6 +918,8 @@ type PrivateFilePreUploadRequest struct {
 	Hash     string `json:"hash"`
 	Mimetype string `json:"mimetype"`
 	Size     int    `json:"size"`
+	// DeleteAfter is in seconds; 0 keeps the file.
+	DeleteAfter int `json:"delete_after,omitempty"`
 }
 
 type PrivateFilePreUploadResponse struct {
@@ -919,6 +927,7 @@ type PrivateFilePreUploadResponse struct {
 	Existed      bool              `json:"existed"`
 	PresignedURL string            `json:"presigned_url"`
 	PutHeaders   map[string]string `json:"put_headers"`
+	DeleteAfter  int               `json:"delete_after"`
 }
 
 // PreUploadPrivateFile starts the upload of a file that has no public URL. The

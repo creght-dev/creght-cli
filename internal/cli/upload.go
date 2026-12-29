@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 )
 
 func runUpload(ctx context.Context, args []string) error {
@@ -27,6 +29,7 @@ func runUpload(ctx context.Context, args []string) error {
 	cacheControl := fs.String("cache-control", "", "Cache-Control metadata for uploaded object")
 	noCompress := fs.Bool("no-compress", false, "upload images as they are")
 	private := fs.Bool("private", false, "upload as a private file and print its id")
+	deleteAfterFlag := fs.String("delete-after", "", "delete the file this long after the upload")
 	jsonOut := fs.Bool("json", false, "print upload metadata as JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -39,6 +42,14 @@ func runUpload(ctx context.Context, args []string) error {
 	}
 	if *private && strings.TrimSpace(*cacheControl) != "" {
 		return fmt.Errorf("--cache-control does not apply to --private files; their links are signed per request")
+	}
+
+	deleteAfter, err := parseDeleteAfter(*deleteAfterFlag)
+	if err != nil {
+		return err
+	}
+	if deleteAfter > 0 && strings.TrimSpace(*cacheControl) != "" {
+		return fmt.Errorf("--cache-control does not apply to --delete-after files; the platform keeps their cache time short")
 	}
 
 	projectID, realSiteID, err := parseSiteRef(*siteID)
@@ -88,6 +99,8 @@ func runUpload(ctx context.Context, args []string) error {
 			Hash:     hash,
 			Mimetype: resolvedMIME,
 			Size:     len(body),
+
+			DeleteAfter: deleteAfter,
 		}, body, *jsonOut)
 	}
 
@@ -98,8 +111,12 @@ func runUpload(ctx context.Context, args []string) error {
 		Size:         len(body),
 		From:         "user",
 		CacheControl: strings.TrimSpace(*cacheControl),
+		DeleteAfter:  deleteAfter,
 	})
 	if err != nil {
+		return err
+	}
+	if err := checkDeleteAfterSupported(deleteAfter, pre.DeleteAfter); err != nil {
 		return err
 	}
 
@@ -107,7 +124,7 @@ func runUpload(ctx context.Context, args []string) error {
 		if strings.TrimSpace(pre.PresignedURL) == "" {
 			return fmt.Errorf("upload presigned URL is empty")
 		}
-		if err := putPresignedObject(ctx, pre.PresignedURL, resolvedMIME, strings.TrimSpace(*cacheControl), body); err != nil {
+		if err := putPresignedObject(ctx, pre.PresignedURL, resolvedMIME, strings.TrimSpace(*cacheControl), pre.PutHeaders, body); err != nil {
 			return err
 		}
 		if err := client.AckS3FileUpload(ctx, pre.ID); err != nil {
@@ -131,6 +148,9 @@ func runUpload(ctx context.Context, args []string) error {
 		if pre.Storage != nil {
 			out["storage"] = pre.Storage
 		}
+		if deleteAfter > 0 {
+			out["delete_after"] = deleteAfter
+		}
 		return printJSON(out)
 	}
 	if strings.TrimSpace(pre.FileURL) != "" {
@@ -148,11 +168,14 @@ func uploadPrivateFile(ctx context.Context, client *creght.Client, projectID, si
 	if pre.ID == "" {
 		return fmt.Errorf("private file id is empty")
 	}
+	if err := checkDeleteAfterSupported(req.DeleteAfter, pre.DeleteAfter); err != nil {
+		return err
+	}
 	if !pre.Existed {
 		if strings.TrimSpace(pre.PresignedURL) == "" {
 			return fmt.Errorf("upload presigned URL is empty")
 		}
-		if err := putPresignedObject(ctx, pre.PresignedURL, req.Mimetype, "", body); err != nil {
+		if err := putPresignedObject(ctx, pre.PresignedURL, req.Mimetype, "", nil, body); err != nil {
 			return err
 		}
 		if err := client.AckPrivateFile(ctx, projectID, siteID, pre.ID); err != nil {
@@ -160,9 +183,47 @@ func uploadPrivateFile(ctx context.Context, client *creght.Client, projectID, si
 		}
 	}
 	if jsonOut {
-		return printJSON(map[string]any{"id": pre.ID, "private": true, "existed": pre.Existed})
+		out := map[string]any{"id": pre.ID, "private": true, "existed": pre.Existed}
+		if req.DeleteAfter > 0 {
+			out["delete_after"] = req.DeleteAfter
+		}
+		return printJSON(out)
 	}
 	fmt.Println(pre.ID)
+	return nil
+}
+
+// parseDeleteAfter reads "30s", "5m", "24h" or "7d" as seconds. Empty keeps the file.
+// The allowed range (30 seconds to 30 days) is the server's to enforce.
+func parseDeleteAfter(raw string) (int, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, nil
+	}
+	var d time.Duration
+	var err error
+	if days, ok := strings.CutSuffix(raw, "d"); ok {
+		var n int
+		n, err = strconv.Atoi(days)
+		if n > 3650 {
+			err = strconv.ErrRange
+		}
+		d = time.Duration(n) * 24 * time.Hour
+	} else {
+		d, err = time.ParseDuration(raw)
+	}
+	if err != nil || d < time.Second {
+		return 0, fmt.Errorf("--delete-after=%s is not a duration; use a form such as 30s, 5m, 24h or 7d", raw)
+	}
+	return int(d.Seconds()), nil
+}
+
+// checkDeleteAfterSupported stops before the PUT when the server ignored
+// delete_after: the file would otherwise stay forever.
+func checkDeleteAfterSupported(want, got int) error {
+	if want != got {
+		return fmt.Errorf("this deployment does not support --delete-after yet; nothing was uploaded")
+	}
 	return nil
 }
 
@@ -173,6 +234,7 @@ Usage:
   creght upload --site_id=<project_id>/<site_id> --file=./image.png
   creght upload --site_id=<project_id>/<site_id> --file=./image.png --name=hero.png --json
   creght upload --site_id=<project_id>/<site_id> --file=./contract.pdf --private
+  creght upload --site_id=<project_id>/<site_id> --file=./export.zip --delete-after=10m
 
 Options:
   --file          Local file path to upload.
@@ -184,6 +246,8 @@ Options:
                   them clearly smaller; an opaque PNG may become a JPEG. Passing
                   --name or --mimetype turns this off too.
   --private       Upload a file that must not be public. Prints a file id, not a URL.
+  --delete-after  Delete the file this long after the upload, e.g. 30s, 5m, 24h, 7d
+                  (30 seconds to 30 days). For files used once. Works with --private.
   --json          Print upload metadata as JSON instead of only the public URL.
 
 The command uploads to the site's asset flow and prints the public file URL by
@@ -214,7 +278,7 @@ func detectMIMEType(path string, body []byte) string {
 	return http.DetectContentType(body)
 }
 
-func putPresignedObject(ctx context.Context, rawURL string, mimeType string, cacheControl string, body []byte) error {
+func putPresignedObject(ctx context.Context, rawURL string, mimeType string, cacheControl string, signedHeaders map[string]string, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, rawURL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("create upload request: %w", err)
@@ -222,6 +286,9 @@ func putPresignedObject(ctx context.Context, rawURL string, mimeType string, cac
 	req.Header.Set("Content-Type", mimeType)
 	if strings.TrimSpace(cacheControl) != "" {
 		req.Header.Set("Cache-Control", strings.TrimSpace(cacheControl))
+	}
+	for k, v := range signedHeaders {
+		req.Header.Set(k, v)
 	}
 
 	resp, err := http.DefaultClient.Do(req)

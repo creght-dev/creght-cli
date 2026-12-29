@@ -794,6 +794,7 @@ func uploadCommand(ctx context.Context, rawArgs []string) *cobra.Command {
 		flags.String("cache-control", "", "Cache-Control metadata for uploaded object.")
 		flags.Bool("no-compress", false, "Upload images as they are instead of re-encoding large JPEG and PNG files.")
 		flags.Bool("private", false, "Upload a file that must not be public; prints a file id instead of a URL.")
+		flags.String("delete-after", "", "Delete the file this long after the upload, e.g. 30s, 5m, 24h, 7d.")
 		flags.Bool("json", false, "Print upload metadata as JSON.")
 	},
 		withLong(`Upload a build-time local file (downloaded stock image, generated favicon,
@@ -816,10 +817,17 @@ returned CDN URL/metadata, never base64 payloads.
 Uploaded assets are public to anyone with the URL. For content behind a
 password, sign-in or payment pass --private: the command prints a file id, and
 the site's Func turns it into a short-lived link with ctx.files.signUrls([id])
-after checking the visitor.`),
+after checking the visitor.
+
+Files that are used once (a generated export, a hand-off between steps) should
+not stay in storage: pass --delete-after=10m (30s to 30d), with or without
+--private. The file is deleted for good, about half a minute after the time is
+up; a public URL can be served from CDN cache for about one more minute. Never
+use it for anything a page keeps showing.`),
 		withExample(`  creght upload --site_id=<pid>/<sid> --file=./image.png
   creght upload --site_id=<pid>/<sid> --file=./image.png --json
-  creght upload --site_id=<pid>/<sid> --file=./contract.pdf --private`))
+  creght upload --site_id=<pid>/<sid> --file=./contract.pdf --private
+  creght upload --site_id=<pid>/<sid> --file=./export.zip --delete-after=10m`))
 }
 
 func cmsCommand(ctx context.Context, rawArgs []string) *cobra.Command {
