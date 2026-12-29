@@ -822,7 +822,7 @@ after checking the visitor.
 Files that are used once (a generated export, a hand-off between steps) should
 not stay in storage: pass --delete-after=10m (30s to 30d), with or without
 --private. The file is deleted for good, about half a minute after the time is
-up; a public URL can be served from CDN cache for about one more minute. Never
+up; a public URL that was opened before can keep working from CDN cache. Never
 use it for anything a page keeps showing.`),
 		withExample(`  creght upload --site_id=<pid>/<sid> --file=./image.png
   creght upload --site_id=<pid>/<sid> --file=./image.png --json
