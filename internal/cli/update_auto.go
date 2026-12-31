@@ -243,6 +243,25 @@ func autoUpdateDue() bool {
 	return elapsed < 0 || elapsed >= autoUpdateCheckInterval
 }
 
+// canReplaceExecutable reports whether an update could be installed over the
+// running binary: its first step is a new file beside it, so that is what is
+// tried. Where it can't be, a worker would only fail after the download, and on
+// a mounted disk image it does worse: once the image is ejected under it, its
+// code can no longer be read, and it faults in a loop on two cores until it is
+// killed with SIGKILL.
+func canReplaceExecutable() bool {
+	exePath, err := runningExecutable()
+	if err != nil {
+		return false
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(exePath), ".creght-update-*")
+	if err != nil {
+		return false
+	}
+	_ = tmp.Close()
+	return os.Remove(tmp.Name()) == nil
+}
+
 // startAutoUpdateIfDue spawns `creght update --auto` detached from this
 // process, so the download continues after the command exits and the next
 // start picks up the new binary. It never blocks and never fails the command
@@ -262,6 +281,9 @@ func startAutoUpdateIfDue() {
 
 	exePath, err := os.Executable()
 	if err != nil {
+		return
+	}
+	if !canReplaceExecutable() {
 		return
 	}
 	// Deliberately not CommandContext: the worker must survive this process.

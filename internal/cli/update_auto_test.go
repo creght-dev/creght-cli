@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -206,6 +207,39 @@ func TestRecordAutoUpdateKeepsThrottleStamp(t *testing.T) {
 	}
 	if state.UpdatedAt.IsZero() {
 		t.Fatalf("UpdatedAt not set")
+	}
+}
+
+// A binary on a mounted disk image, or in a directory of another user, can't be
+// replaced, so no worker may be started for it.
+func TestCanReplaceExecutableNeedsAWritableDirectory(t *testing.T) {
+	dir := t.TempDir()
+	original := runningExecutable
+	runningExecutable = func() (string, error) { return filepath.Join(dir, "creght"), nil }
+	t.Cleanup(func() { runningExecutable = original })
+
+	if !canReplaceExecutable() {
+		t.Fatalf("a writable directory must allow the update")
+	}
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 0 {
+		t.Fatalf("the probe left %v behind (%v)", left, err)
+	}
+
+	runningExecutable = func() (string, error) { return filepath.Join(dir, "gone", "creght"), nil }
+	if canReplaceExecutable() {
+		t.Fatalf("a missing directory must not start a worker")
+	}
+
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		return // the mode bits below don't stop a write there
+	}
+	runningExecutable = func() (string, error) { return filepath.Join(dir, "creght"), nil }
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	if canReplaceExecutable() {
+		t.Fatalf("a read-only directory must not start a worker")
 	}
 }
 
