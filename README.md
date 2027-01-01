@@ -424,6 +424,18 @@ renaming, or deleting a file under `backend/func/` creates, updates, renames, or
 deletes the corresponding site file, and Func code is versioned and published
 together with the rest of the site.
 
+`push` also saves the JSON tables that Func reads through `ctx.db`. Each
+`platform/table/<key>.json` defines one table (`name`, optional `desc`,
+`json_schema`; the file name is the key):
+
+- a table that does not exist yet is created;
+- an existing table is updated when its file changed in this push. If the table
+  was changed elsewhere and the file was not, it is left alone and reported;
+  `creght push platform/table/<key>.json` applies the file on purpose;
+- deleting a file never deletes the table or its records.
+
+Tables belong to the project, not to a site version, so a change is live at once.
+
 ## Resolve Conflicts
 
 `pull` and `push` compare three versions of every file: the base snapshot

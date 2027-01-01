@@ -6,10 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -563,7 +565,18 @@ func runPush(ctx context.Context, args []string) error {
 		return fmt.Errorf("push accepts at most one <path> argument")
 	}
 	if len(positionals) == 1 {
-		return pushOneFile(ctx, projectID, realSiteID, *dir, positionals[0], *force)
+		if err := pushOneFile(ctx, projectID, realSiteID, *dir, positionals[0], *force); err != nil {
+			return err
+		}
+		remotePath, err := r.resolveWorkspacePath(*dir, positionals[0])
+		if err != nil || tableKeyFromPath(remotePath) == "" {
+			return err
+		}
+		client, _, err := r.clientFromConfig()
+		if err != nil {
+			return err
+		}
+		return r.applyTableFiles(ctx, client, projectID, *dir, slices.Values([]string{}), []workspace.FileChange{{Path: remotePath, Action: "file_update"}}, nil)
 	}
 
 	client, cfg, err := r.syncClient()
@@ -585,12 +598,16 @@ func runPush(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	var report workspace.PushReport
 	if *force {
-		_, err = syncer.Push(ctx)
+		report, err = syncer.Push(ctx)
 	} else {
-		_, err = syncer.PushSafe(ctx, *allowDelete, *skipConflicts)
+		report, err = syncer.PushSafe(ctx, *allowDelete, *skipConflicts)
 	}
 	if err != nil {
+		return err
+	}
+	if err := r.applyTableFiles(ctx, client, projectID, *dir, maps.Keys(state.Files), report.Changes, report.SkippedConflicts); err != nil {
 		return err
 	}
 

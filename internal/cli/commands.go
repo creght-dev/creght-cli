@@ -242,6 +242,11 @@ live on the site and out of push's reach — push and diff now name those files,
 and creght rm deletes one. --delete is not path-scoped: it deletes every remote
 file missing locally, so preview the list with creght diff --delete first.
 
+push also saves the JSON tables defined in platform/table/<key>.json: it creates
+a missing table, and updates an existing one when its file changed in this push.
+Tables belong to the project, so the change is live at once and is not part of a
+site version. Deleting a file never deletes its table or records.
+
 Without --dir, push discovers .creght/state.json from the current directory or
 its parents and reuses its site_id, so creght push works anywhere inside a
 pulled workspace.
